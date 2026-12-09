@@ -59,6 +59,16 @@ configuration:
   scanner_grab:
     name: Grab the scanner exclusively
     description: Scanner keystrokes go only to HTC, so no page has to be focused. Leave on.
+  estimate_agent:
+    name: AI for time estimates
+    description: >-
+      Which Home Assistant AI estimates each step's minutes. An AI Task entity
+      (e.g. ai_task.openai_ai_task), just "ai_task" for HA's preferred one, or an Assist
+      conversation agent id (e.g. conversation.openai_conversation). Swap models in HA any
+      time; HTC doesn't care which. Empty = no AI, every step gets the default.
+  estimate_default_min:
+    name: Default estimate (minutes)
+    description: Used when the AI is off, slow (over 5 s when a slip prints) or fails.
 network:
   8787/tcp: Projector page, scanner, retro form, and API
   9101/tcp: Raw label jobs (CUPS raster / PNG) printed through HTC

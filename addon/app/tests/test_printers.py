@@ -298,7 +298,7 @@ def test_printer_endpoints(client):
 
 def test_ingress_prefix_on_retro_pages(h):
     p = h.project("P", ["x"])
-    h.scan(h.scan(p["code"])["slip_code"])
+    h.finish(h.scan(p["code"])["slip_code"])
     hdr = {"X-Ingress-Path": "/api/hassio_ingress/abc"}
     page = h.c.get(f"/retro/{p['id']}", headers=hdr).text
     assert f'action="/api/hassio_ingress/abc/retro/{p["id"]}"' in page

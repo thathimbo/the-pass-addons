@@ -616,18 +616,27 @@ class Printers:
             threading.Thread(target=self._worker, daemon=True, name="pass-printer").start()
 
     def output(self, device: str, kind: str, img: Image.Image, name: str = "") -> Path:
+        """Save the PNG and send it to the device right away."""
+        path = self.save(device, kind, img, name)
+        self.dispatch(device, path, img)
+        return path
+
+    def save(self, device: str, kind: str, img: Image.Image, name: str = "") -> Path:
+        """Render to out/ only; `dispatch` sends it (core calls that after its commit)."""
         stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40]
         path = self.out_dir / f"{stamp}-{next(self._seq):04d}-{device}-{kind}{'-' + slug if slug else ''}.png"
         img.save(path)
+        self._prune()
+        return path
+
+    def dispatch(self, device: str, path: Path, img: Image.Image):
         adapter = self.adapters[device]
         if adapter.name != "png":
             if self._worker_on:
                 self._q.put((adapter, path, img))
             else:
                 self._send(adapter, path, img)
-        self._prune()
-        return path
 
     def _prune(self):
         if self.keep and self.keep > 0:

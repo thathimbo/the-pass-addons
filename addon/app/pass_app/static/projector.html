@@ -14,6 +14,13 @@
   .k{font-size:1.5vw;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);font-weight:700;margin:0 0 1.4vh}
   .now{border:3px solid var(--hot)}
   .now.idle{border-color:var(--line)}
+  .now.running{border-color:var(--ok)} .now.late{border-color:var(--hot)} .now.paused{border-color:var(--faint)}
+  .now.rate{border-color:#ff6b6b;animation:pulse 1.6s ease-in-out infinite}
+  @keyframes pulse{50%{border-color:#5a2222}}
+  #nowTimer{font-size:3.4vw;font-weight:800;margin-top:1.4vh;font-variant-numeric:tabular-nums;color:var(--ok)}
+  .late #nowTimer{color:var(--hot)} .paused #nowTimer{color:var(--dim)} .rate #nowTimer{color:#ff6b6b;font-size:2.6vw}
+  .ready #nowTimer{color:var(--dim);font-weight:650;font-size:2.4vw}
+  #nowTimer:empty{display:none}
   #nowTitle{font-size:5.6vw;line-height:1.05;font-weight:800;margin:0;letter-spacing:-.01em}
   .idle #nowTitle{color:var(--dim);font-weight:600;font-size:4.4vw}
   #nowMeta{font-size:2vw;color:var(--hot);margin-top:1.6vh;font-weight:600}
@@ -48,6 +55,7 @@
       <p class="k">Right now</p>
       <h1 id="nowTitle">Nothing on the go.</h1>
       <div id="nowMeta">Any card picks up where it left off.</div>
+      <div id="nowTimer"></div>
     </section>
     <section class="panel" id="next">
       <p class="k">Smallest next thing</p>
@@ -69,8 +77,27 @@ function ago(iso){ if(!iso) return ""; const m=Math.round((Date.now()-new Date(i
   return new Date(iso).toLocaleDateString([], {weekday:"short"}); }
 function clock(){ $("clock").textContent = new Date().toLocaleTimeString([], {hour:"numeric", minute:"2-digit"}); }
 let lastToast = 0;
+// Timer: the server sends remaining seconds; between polls it counts down here.
+let timer = {phase: "idle", remaining: 0, total: 0, at: 0, est: 0, reason: ""};
+const mmss = s => { s = Math.max(0, Math.round(s)); const m = Math.floor(s/60);
+  return m >= 60 ? `${Math.floor(m/60)}:${String(m%60).padStart(2,"0")}:${String(s%60).padStart(2,"0")}` : `${m}:${String(s%60).padStart(2,"0")}`; };
+function tick(){
+  const box = $("now"), el = $("nowTimer");
+  box.classList.remove("running","late","paused","rate","ready");
+  const t = timer;
+  if(t.phase === "idle"){ el.textContent = ""; return; }
+  box.classList.add(t.phase);
+  const left = t.phase === "running" ? t.remaining - (Date.now() - t.at)/1000 : t.remaining;
+  if(t.phase === "ready") el.textContent = `~${t.est} min · scan the slip to start`;
+  else if(t.phase === "running"){ el.textContent = `${mmss(left)} left`; if(t.total && left <= t.total*0.2) box.classList.add("late"); }
+  else if(t.phase === "paused") el.textContent = `paused · ${mmss(left)} left`;
+  else if(t.phase === "rate") el.textContent = t.reason === "early" ? "Finished early · rate it on the desk" : "Time's up · rate it on the desk";
+}
 function render(s){
-  const now = s.now, box = $("now");
+  const now = s.now, box = $("now"), f = s.focus || {phase: "idle"}, ss = f.session;
+  timer = {phase: f.phase, remaining: ss ? ss.remaining_s : (now && now.estimate_min ? now.estimate_min*60 : 0),
+           total: ss ? ss.total_s : 0, at: Date.now(), est: now ? now.estimate_min : 0, reason: ss ? ss.end_reason : ""};
+  if(!now && f.phase === "ready") timer.phase = "idle";
   if(now){
     box.classList.remove("idle");
     $("nowTitle").textContent = now.task_title;
@@ -106,6 +133,7 @@ function render(s){
   const ls = s.last_scan;
   if(ls && ls.id !== lastToast && (Date.now() - new Date(ls.created_at)) < 15000){ toast(ls.message); }
   if(ls) lastToast = ls.id;
+  tick();
 }
 let toastTimer;
 function toast(msg){ const t=$("toast"); t.textContent=msg; t.classList.add("on"); clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.classList.remove("on"), 7000); }
@@ -119,6 +147,6 @@ document.addEventListener("keydown", async e => {
       const j = await r.json(); toast(j.message || j.error); poll(); }catch(err){ toast("Scan didn't reach the server."); }
   } else if(e.key.length === 1){ buf += e.key; }
 });
-clock(); setInterval(clock, 10000); poll(); setInterval(poll, 2000);
+clock(); setInterval(clock, 10000); poll(); setInterval(poll, 2000); setInterval(tick, 1000);
 </script>
 </body></html>

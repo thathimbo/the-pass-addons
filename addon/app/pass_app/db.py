@@ -1,10 +1,18 @@
-"""SQLite storage. One connection, serialized by a lock (single-household scale)."""
+"""SQLite storage. One connection, serialized by a lock (single-household scale).
+
+Side effects that must not happen for a rolled-back change (webhook delivery, sending
+paper to a printer, asking the AI for an estimate) are registered with `after_commit`
+and run only once the outermost transaction commits.
+"""
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 from contextlib import contextmanager
 from pathlib import Path
+
+log = logging.getLogger("pass.db")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects(
@@ -80,7 +88,20 @@ CREATE TABLE IF NOT EXISTS scans(
   code TEXT NOT NULL, action TEXT NOT NULL, message TEXT NOT NULL,
   created_at TEXT
 );
+CREATE TABLE IF NOT EXISTS sessions(
+  id INTEGER PRIMARY KEY,
+  task_id INTEGER NOT NULL, project_id INTEGER NOT NULL, slip_code TEXT NOT NULL,
+  state TEXT NOT NULL,                      -- running|paused|rate|closed|cancelled
+  planned_s INTEGER NOT NULL,               -- the step's estimate when the timer started
+  extended_s INTEGER NOT NULL DEFAULT 0,    -- added by "+N min" (can be negative after an early end)
+  started_ts REAL NOT NULL,                 -- epoch seconds
+  paused_ts REAL,                           -- set while paused or waiting for a rating
+  paused_total_s REAL NOT NULL DEFAULT 0,
+  ended_ts REAL, end_reason TEXT,           -- timeout|early|cancel|put_back|closed
+  rating TEXT, rated_ts REAL                -- green|yellow|red
+);
 CREATE INDEX IF NOT EXISTS tasks_project ON tasks(project_id, position);
+CREATE INDEX IF NOT EXISTS sessions_state ON sessions(state);
 CREATE INDEX IF NOT EXISTS slips_task ON slips(task_id, status);
 """
 
@@ -97,8 +118,29 @@ class Database:
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(projects)")}
         if "due" not in cols:  # v0.3.0: optional due date shown on the HTC strip card
             self.conn.execute("ALTER TABLE projects ADD COLUMN due TEXT NOT NULL DEFAULT ''")
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(tasks)")}
+        if "estimate_min" not in cols:  # v0.4.0: every step carries a time estimate
+            self.conn.execute("ALTER TABLE tasks ADD COLUMN estimate_min INTEGER")
+            self.conn.execute("ALTER TABLE tasks ADD COLUMN estimate_source TEXT NOT NULL DEFAULT ''")
         self.lock = threading.RLock()
         self._depth = 0
+        self._after: list = []
+
+    def after_commit(self, fn):
+        """Run `fn` once the current transaction commits (dropped on rollback).
+        Outside a transaction it runs right away."""
+        with self.lock:
+            if self._depth == 0:
+                self._run_hook(fn)
+            else:
+                self._after.append(fn)
+
+    @staticmethod
+    def _run_hook(fn):
+        try:
+            fn()
+        except Exception:  # noqa: BLE001  a failed side effect must not undo committed data
+            log.exception("after-commit hook failed")
 
     @contextmanager
     def tx(self):
@@ -113,11 +155,15 @@ class Database:
                 self._depth -= 1
                 if outer:
                     self.conn.execute("ROLLBACK")
+                    self._after.clear()
                 raise
             else:
                 self._depth -= 1
                 if outer:
                     self.conn.execute("COMMIT")
+                    hooks, self._after = self._after, []
+                    for fn in hooks:
+                        self._run_hook(fn)
 
     def one(self, sql, *args):
         with self.lock:

@@ -29,6 +29,12 @@ def options_to_env(o: dict) -> dict[str, str]:
     dev = str(o.get("scanner_device", "auto") or "").strip()
     env["PASS_SCANNER_DEVICE"] = "" if dev.lower() in ("", "off", "none", "browser") else dev
     env["PASS_SCANNER_GRAB"] = "1" if o.get("scanner_grab", True) else "0"
+    # Estimates come from Home Assistant's AI through the Supervisor proxy (homeassistant_api).
+    env["PASS_ESTIMATE_AGENT"] = str(o.get("estimate_agent") or "").strip()
+    env["PASS_ESTIMATE_DEFAULT_MIN"] = str(o.get("estimate_default_min", 25) or 25)
+    if os.environ.get("SUPERVISOR_TOKEN"):
+        env["PASS_HA_URL"] = "http://supervisor/core/api"
+        env["PASS_HA_TOKEN"] = os.environ["SUPERVISOR_TOKEN"]
 
     rmode = o.get("receipt_printer", "escpos")
     if rmode == "escpos" and o.get("receipt_host"):
@@ -59,7 +65,7 @@ def main():
     env = options_to_env(opts)
     os.environ.update(env)
     Path(env["PASS_OUT"]).mkdir(parents=True, exist_ok=True)
-    shown = {k: ("***" if k == "PASS_TOKEN" and v else v) for k, v in env.items()}
+    shown = {k: ("***" if k in ("PASS_TOKEN", "PASS_HA_TOKEN") and v else v) for k, v in env.items()}
     print("HTC add-on config:", json.dumps(shown, indent=1), file=sys.stderr, flush=True)
     from .__main__ import main as serve
     serve()

@@ -37,6 +37,12 @@ class Settings:
     label_raw_port: int = 0        # raw TCP label listener (CUPS raster / PNG); 0 = off
     scanner_device: str = ""       # "" = off | auto | /dev/input/eventN | name:TEXT | usb:VVVV:PPPP | serial:/dev/tty...
     scanner_grab: bool = True      # EVIOCGRAB: scanner keystrokes go only to HTC
+    scan_debounce_s: float = 2.0   # same code again within this window = a double read, ignored
+    estimate_agent: str = ""       # "" off | ai_task | ai_task.<entity> | <conversation agent id>
+    estimate_default_min: int = 25 # used when the AI is off, slow or fails
+    estimate_wait_s: float = 5.0   # a printing slip waits this long for a pending estimate
+    ha_url: str = ""               # Home Assistant REST base, e.g. http://supervisor/core/api
+    ha_token: str = ""
 
     def __post_init__(self):
         self.db_path = Path(self.db_path)
@@ -66,4 +72,9 @@ class Settings:
             out_keep=int(e("PASS_OUT_KEEP", "0") or 0),
             scanner_device=e("PASS_SCANNER_DEVICE", "").strip(),
             scanner_grab=e("PASS_SCANNER_GRAB", "1").lower() not in ("0", "false", "no"),
+            scan_debounce_s=float(e("PASS_SCAN_DEBOUNCE_S", "2") or 2),
+            estimate_agent=e("PASS_ESTIMATE_AGENT", "").strip(),
+            estimate_default_min=int(e("PASS_ESTIMATE_DEFAULT_MIN", "25") or 25),
+            ha_url=e("PASS_HA_URL", "").strip(),
+            ha_token=e("PASS_HA_TOKEN", "").strip(),
         )

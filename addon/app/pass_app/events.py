@@ -32,6 +32,9 @@ EVENT_TYPES = [
     "task.created", "task.updated", "task.status_changed", "task.started", "task.done",
     "task.put_back", "slip.printed", "slip.voided", "reminder.printed",
     "notification.printed", "reminder.acknowledged", "scan.received", "webhook.test",
+    "project.deleted", "task.estimated",
+    "focus.started", "focus.paused", "focus.resumed", "focus.extended", "focus.ended",
+    "focus.rated", "focus.cancelled",
 ]
 
 
@@ -57,11 +60,12 @@ class Events:
         at = now()
         eid = self.db.run("INSERT INTO events(type,payload,created_at) VALUES(?,?,?)",
                           type_, json.dumps(data, default=str), at)
-        hooks = self.db.all("SELECT * FROM webhooks WHERE active=1")
-        body = {"id": eid, "event": type_, "at": at, "data": data}
-        for h in hooks:
-            if matches(h["events"], type_):
-                self._q.put((h, eid, body))
+        hooks = [h for h in self.db.all("SELECT * FROM webhooks WHERE active=1")
+                 if matches(h["events"], type_)]
+        if hooks:
+            body = {"id": eid, "event": type_, "at": at, "data": data}
+            # Deliver only if the change commits: no webhooks for rolled-back work.
+            self.db.after_commit(lambda: [self._q.put((h, eid, body)) for h in hooks])
         return eid
 
     def _deliver(self, hook, eid, body):

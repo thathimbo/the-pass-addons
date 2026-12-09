@@ -8,15 +8,20 @@
   button{font:inherit;font-weight:700;padding:8px 14px;border-radius:8px;border:0;background:#ffc53d;color:#111;cursor:pointer}
   table{width:100%;border-collapse:collapse} td{padding:8px 6px;border-bottom:1px solid #2a2a2a;vertical-align:top}
   .s{color:#aaa;font-size:14px} a{color:#ffc53d} code{color:#ffc53d}
+  .est{width:4.2em;padding:2px 4px;margin:1px 4px;font-size:14px;display:inline-block}
+  .src{font-size:11px;color:#777} .g{color:#7ee0a1} .y{color:#ffc53d} .r{color:#ff6b6b}
 </style></head><body>
 <h1>HTC · desk</h1>
 <p class="s">Setup page (not part of the kitchen loop). Capture a project, print its card. Everything here is also in the <a href="docs">API</a>.</p>
 <h2>Capture</h2>
 <form id="cap"><input name="title" placeholder="Project / task title (title alone is fine)" required>
-<textarea name="tasks" rows="3" placeholder="Steps, one per line (optional; leave empty for a one-step project)"></textarea>
+<textarea name="tasks" rows="3" placeholder="Steps, one per line (optional; leave empty for a one-step project). End a line with ~20 to set its minutes; otherwise HA's AI estimates it."></textarea>
 <label class="s"><input type="checkbox" name="print" style="width:auto"> print the card now</label><br>
 <button>Add to backlog</button></form>
-<h2>Projects</h2><table id="list"></table>
+<h2>Projects</h2>
+<p class="s">Each step's minutes print on its slip and start when the slip is scanned. Change a number to fix an estimate before its slip prints.</p>
+<table id="list"></table>
+<h2>Recent timers</h2><p class="s">Estimate vs. actual, and how it was rated. Just information.</p><table id="sess"></table>
 <script>
 // Optional token: open /desk?token=XYZ once; it's remembered in this browser.
 const qs = new URLSearchParams(location.search); if(qs.get("token")) localStorage.setItem("passToken", qs.get("token"));
@@ -24,18 +29,29 @@ const H = (extra={}) => ({...extra, ...(localStorage.getItem("passToken") ? {"X-
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 async function load(){
   const ps = await (await fetch("api/projects")).json();
-  document.getElementById("list").innerHTML = ps.reverse().map(p => `<tr><td><b>${esc(p.title)}</b> <code>${p.code}</code><div class="s">${p.tasks.map(t => (t.status==="done"?"✓ ":"· ")+esc(t.title)).join("<br>")}</div></td>
+  document.getElementById("list").innerHTML = ps.reverse().map(p => `<tr><td><b>${esc(p.title)}</b> <code>${p.code}</code><div class="s">${p.tasks.map(t => (t.status==="done"?"✓ ":"· ")+esc(t.title)
+     + (t.status==="done" ? "" : ` <input class="est" type="number" min="5" max="180" step="5" value="${t.estimate_min ?? ""}" placeholder="…" onchange="est(${t.id}, this.value)" title="minutes"> min <span class="src">${esc(t.estimate_source||"waiting")}</span>`)).join("<br>")}</div></td>
    <td class="s">${p.status.replace(/_/g," ")}</td>
    <td>${p.status!=="closed" ? `<button onclick="card(${p.id})">${p.card_printed_at?"reprint":"print"} card</button>` : ""}
    ${p.status==="ready_to_close" ? `<a href="retro/${p.id}">retro</a>` : ""}</td></tr>`).join("");
 }
+async function est(id, v){ await fetch(`api/tasks/${id}`, {method:"PATCH", headers:H({"Content-Type":"application/json"}), body: JSON.stringify({estimate_min: Number(v)})}); load(); }
+async function sessions(){
+  const ss = await (await fetch("api/sessions?limit=15")).json();
+  const cls = {green:"g", yellow:"y", red:"r"};
+  document.getElementById("sess").innerHTML = ss.map(s => `<tr><td>${esc(s.task_title)}<div class="s">${esc(s.project_title)}</div></td>
+   <td class="s">~${s.estimate_min} min est.<br>${Math.round(s.elapsed_s/60)} min actual</td>
+   <td class="s">${esc(s.end_reason || s.state)}${s.rating ? ` · <b class="${cls[s.rating]}">${s.rating}</b>` : ""}</td></tr>`).join("") || `<tr><td class="s">No timers yet.</td></tr>`;
+}
 async function card(id){ const r = await (await fetch(`api/projects/${id}/print-card`, {method:"POST", headers:H()})).json(); load(); if(r.png) window.open("out/" + r.png.split("/").pop()); }
 document.getElementById("cap").addEventListener("submit", async e => {
   e.preventDefault(); const f = new FormData(e.target);
-  const tasks = f.get("tasks").split("\n").map(s => s.trim()).filter(Boolean);
+  const step = line => { const m = line.match(/^(.*?)\s*~\s*(\d+)\s*(?:m|min|mins)?\s*$/i);
+    return m ? {title: m[1], estimate_min: Number(m[2])} : line; };
+  const tasks = f.get("tasks").split("\n").map(s => s.trim()).filter(Boolean).map(step);
   const body = {title: f.get("title"), tasks: tasks.length ? tasks : [f.get("title")], print_card: !!f.get("print"), source: "desk"};
   await fetch("api/projects", {method:"POST", headers:H({"Content-Type":"application/json"}), body: JSON.stringify(body)});
   e.target.reset(); load();
 });
-load();
+load(); sessions();
 </script></body></html>

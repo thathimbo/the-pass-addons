@@ -16,6 +16,7 @@ from pass_app.web import create_app  # noqa: E402
 @pytest.fixture
 def make_client(tmp_path):
     def _make(**kw):
+        kw.setdefault("scan_debounce_s", 0)   # tests scan the same slip back to back on purpose
         s = Settings(db_path=tmp_path / "t.db", out_dir=tmp_path / "out",
                      base_url="http://pass.test:8787", **kw)
         app = create_app(s)
@@ -49,6 +50,17 @@ class Helper:
 
     def get(self, pid):
         return self.c.get(f"/api/projects/{pid}").json()
+
+    def rate(self, rating, **kw):
+        r = self.c.post("/api/focus/rate", json={"rating": rating, **kw})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def finish(self, slip_code, rating="yellow"):
+        """Scan the slip (timer starts), scan it again (finished early), then rate it."""
+        assert self.scan(slip_code)["action"] == "timer_started"
+        assert self.scan(slip_code)["action"] == "timer_ended_early"
+        return self.rate(rating)
 
 
 @pytest.fixture

@@ -26,6 +26,7 @@ class TaskIn(BaseModel):
     first_step: str = ""
     source: str = ""
     external_id: str = ""
+    estimate_min: Optional[int] = None   # minutes; leave out to let HA's AI estimate it
 
 
 class ProjectIn(BaseModel):
@@ -45,6 +46,7 @@ class CaptureIn(BaseModel):
     notes: str = ""
     source: str = ""
     external_id: str = ""
+    estimate_min: Optional[int] = None
 
 
 class ProjectPatch(BaseModel):
@@ -59,6 +61,18 @@ class TaskPatch(BaseModel):
     title: Optional[str] = None
     first_step: Optional[str] = None
     position: Optional[int] = None
+    estimate_min: Optional[int] = None
+
+
+class FocusIn(BaseModel):
+    action: str                    # pause | resume | toggle | extend | cancel
+    minutes: Optional[int] = None  # for extend
+
+
+class RateIn(BaseModel):
+    rating: str                       # green | yellow | red
+    extend_min: Optional[int] = None  # red: keep going this many more minutes
+    put_back: bool = False            # red: put the step back in the pot instead
 
 
 class ScanIn(BaseModel):
@@ -218,7 +232,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         sc = app.state.scanner
         return {"ok": True, "version": __version__, "receipt": settings.receipt_printer,
                 "label": settings.label_printer, "mid_task": settings.mid_task, "base_url": settings.base_url,
-                "scanner": sc.status.as_dict() if sc else {"spec": "off (browser pages only)"}}
+                "scanner": sc.status.as_dict() if sc else {"spec": "off (browser pages only)"},
+                "estimates": core.estimator.status()}
+
+    # ---------------------------------------------------------- desk device / timer
+    @app.get("/api/desk", tags=["timer"])
+    def desk():
+        """Compact state for the HTC Desk screen (polled every 2 s). Flat keys, small payload."""
+        return core.desk()
+
+    @app.get("/api/focus", tags=["timer"])
+    def focus():
+        """Timer phase: idle | ready | running | paused | rate, with the session."""
+        return core.focus_view()
+
+    @app.post("/api/focus", tags=["timer"], dependencies=[Depends(auth)])
+    def focus_action(body: FocusIn):
+        """Top button and desk controls: pause, resume, toggle, extend (+minutes), cancel.
+        Returns the desk state."""
+        return core.focus_action(body.action, body.minutes)
+
+    @app.post("/api/focus/rate", tags=["timer"], dependencies=[Depends(auth)])
+    def focus_rate(body: RateIn):
+        """The red/yellow/green screen. green = done, print this card's next step;
+        yellow = done, back to the board; red = +extend_min minutes, or put_back."""
+        res = core.rate(body.rating, body.extend_min, body.put_back)
+        return {**res, "desk": core.desk()}
+
+    @app.get("/api/sessions", tags=["timer"])
+    def sessions(limit: int = 50):
+        """Timer history: estimate vs. actual, how it ended, and the rating."""
+        return core.sessions(max(1, min(limit, 500)))
 
     # ---------------------------------------------------------- projects / tasks
     @app.get("/api/projects", tags=["projects"])
@@ -257,7 +301,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/projects/{pid}/tasks", tags=["projects"], dependencies=[Depends(auth)], status_code=201)
     def add_task(pid: int, body: TaskIn):
-        return core.add_task(pid, body.title, body.first_step, body.source, body.external_id)
+        return core.add_task(pid, body.title, body.first_step, body.source, body.external_id,
+                             estimate_min=body.estimate_min)
 
     @app.post("/api/projects/{pid}/print-card", tags=["printing"], dependencies=[Depends(auth)])
     def print_card(pid: int):
@@ -280,7 +325,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def capture(body: CaptureIn):
         """Title-only capture (Zapier/IFTTT/n8n). No project_id -> one-step project in Backlog."""
         return core.capture(body.title, body.project_id, body.first_step, body.source,
-                            body.external_id, body.notes)
+                            body.external_id, body.notes, estimate_min=body.estimate_min)
 
     @app.get("/api/tasks/{tid}", tags=["tasks"])
     def get_task(tid: int):

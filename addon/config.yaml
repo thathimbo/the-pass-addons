@@ -14,6 +14,8 @@ ingress_port: 8787
 panel_icon: mdi:airplane
 panel_title: HTC
 panel_admin: false
+# Time estimates ask Home Assistant's AI (AI Task or an Assist conversation agent) via the Supervisor proxy.
+homeassistant_api: true
 ports:
   8787/tcp: 8787
   9101/tcp: 9101
@@ -72,6 +74,8 @@ options:
   out_keep: 3000
   scanner_device: auto
   scanner_grab: true
+  estimate_agent: ""
+  estimate_default_min: 25
 schema:
   receipt_printer: list(escpos|png)
   receipt_host: str?
@@ -96,3 +100,5 @@ schema:
   out_keep: int(0,)
   scanner_device: str
   scanner_grab: bool
+  estimate_agent: str?
+  estimate_default_min: int(5,180)

@@ -186,7 +186,8 @@ def _clock_icon(d: ImageDraw.ImageDraw, cx: int, cy: int, r: int):
 # ---------------------------------------------------------------- receipts
 
 def task_slip(*, code: str, task: str, project: str, first_step: str = "",
-              step: int | None = None, steps: int | None = None, at=None) -> Image.Image:
+              step: int | None = None, steps: int | None = None, estimate_min: int | None = None,
+              at=None) -> Image.Image:
     p = Paper()
     # solid black header bar
     p.d.rectangle([0, 0, p.w, 92], fill=0)
@@ -204,10 +205,14 @@ def task_slip(*, code: str, task: str, project: str, first_step: str = "",
         p.space(10)
         p.text("Smallest bit:", 24, gap=2)
         p.text(first_step, 32, gap=6)
+    if estimate_min:
+        p.space(14)
+        p.text(f"~{estimate_min} MIN", 44, bold=True, gap=4)
     p.space(22)
     p.paste_center(qr_image(code, 300))
     p.space(4)
-    p.text("scan this slip = done", 26, bold=True, align="center", gap=2)
+    p.text("scan this slip = start the timer", 26, bold=True, align="center", gap=2)
+    p.text("scan again when finished", 22, align="center", gap=2)
     p.text("(its card puts it back in the pot)", 22, align="center")
     p.space(12)
     p.rule(2, dash=8)

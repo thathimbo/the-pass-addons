@@ -28,7 +28,7 @@ def test_outbound_webhooks_fire_with_signature(make_client):
     assert w.status_code == 201
     h = Helper(c)
     p = h.project("P", ["x"])
-    h.scan(h.scan(p["code"])["slip_code"])
+    h.finish(h.scan(p["code"])["slip_code"])
     c.post(f"/api/projects/{p['id']}/retro", json={})
     c.core.events.drain()
     srv.shutdown()

@@ -21,7 +21,7 @@ def test_one_task_project_full_loop(h):
     assert r["action"] == "started" and Path(r["printouts"][0]).exists()
     p2 = h.get(p["id"])
     assert p2["status"] == "in_progress" and statuses(p2) == ["in_progress"]
-    r = h.scan(r["slip_code"])
+    r = h.finish(r["slip_code"])
     assert r["action"] == "done_ready_to_close"
     assert "retro" in Path(r["printouts"][0]).name
     p2 = h.get(p["id"])
@@ -36,7 +36,7 @@ def test_project_with_no_tasks_is_one_card_one_slip(h):
     p = h.project("Call the vet")
     r = h.scan(p["code"])
     assert r["action"] == "started" and r["task"]["title"] == "Call the vet"
-    assert h.scan(r["slip_code"])["action"] == "done_ready_to_close"
+    assert h.finish(r["slip_code"])["action"] == "done_ready_to_close"
 
 
 def test_three_tasks_in_card_order(h):
@@ -45,7 +45,7 @@ def test_three_tasks_in_card_order(h):
     for _ in range(3):
         r = h.scan(p["code"])
         seen.append(r["task"]["title"])
-        last = h.scan(r["slip_code"])
+        last = h.finish(r["slip_code"])
     assert seen == ["one", "two", "three"]
     assert last["action"] == "done_ready_to_close"
 
@@ -65,7 +65,7 @@ def test_put_back_voids_slip_and_void_scan_changes_nothing(h):
     r = h.scan(p["code"])                          # same task comes back, new slip
     assert r["task"]["title"] == "clear" and r["slip_code"] != old
     assert r["task"]["put_backs"] == 1
-    assert h.scan(r["slip_code"])["action"] == "done"
+    assert h.finish(r["slip_code"])["action"] == "done"
     assert h.scan(old)["action"] == "void_slip"    # still void forever
 
 
@@ -77,7 +77,7 @@ def test_mid_task_other_card_prints_note_and_changes_nothing(h):
     assert r["action"] == "mid_task_note" and r["active"]["task_title"] == "a1"
     assert h.get(b["id"])["status"] == "todo"      # not started
     assert h.get(a["id"])["tasks"][0]["status"] == "in_progress"  # not returned
-    assert h.scan(ra["slip_code"])["action"] == "done_ready_to_close"
+    assert h.finish(ra["slip_code"])["action"] == "done_ready_to_close"
     assert h.scan(b["code"])["action"] == "started"
 
 
@@ -95,7 +95,7 @@ def test_system_never_starts_anything_on_its_own(h):
     a = h.project("A", ["a1", "a2"])
     h.project("B", ["b1"])
     r = h.scan(a["code"])
-    h.scan(r["slip_code"])                          # finishing a slip...
+    h.finish(r["slip_code"], "yellow")              # finishing a slip (yellow)...
     st = h.c.get("/api/state").json()
     assert st["now"] is None                         # ...does not start the next one
     assert all(t["status"] != "in_progress" for t in h.c.get("/api/tasks").json())
@@ -107,7 +107,7 @@ def test_retro_required_and_blocked_while_open(h):
     assert r.status_code == 409
     s = h.scan(p["code"])
     assert h.c.post(f"/api/projects/{p['id']}/retro", json={}).status_code == 409
-    h.scan(s["slip_code"])
+    h.finish(s["slip_code"])
     assert h.scan(p["code"])["action"] == "retro_reprint"
     form = h.c.get(f"/retro/{p['id']}")
     assert form.status_code == 200 and "went_well" in form.text
@@ -121,7 +121,7 @@ def test_retro_required_and_blocked_while_open(h):
 
 def test_new_task_on_ready_card_reopens_it(h):
     p = h.project("P", ["x"])
-    h.scan(h.scan(p["code"])["slip_code"])
+    h.finish(h.scan(p["code"])["slip_code"])
     assert h.get(p["id"])["status"] == "ready_to_close"
     h.c.post(f"/api/projects/{p['id']}/tasks", json={"title": "y"})
     assert h.get(p["id"])["status"] == "in_progress"
