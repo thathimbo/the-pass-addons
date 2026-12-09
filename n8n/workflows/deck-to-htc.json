@@ -1,0 +1,539 @@
+{
+  "id": "x3klWeuwb43iTREz",
+  "name": "The Pass: Deck -> The Pass",
+  "description": null,
+  "active": true,
+  "activeVersionId": "7e2075a3-65a8-46c8-9019-7b6fd15b732c",
+  "createdAt": "2026-10-07T19:41:16.803Z",
+  "updatedAt": "2026-10-07T22:20:50.839Z",
+  "isArchived": false,
+  "versionId": "7e2075a3-65a8-46c8-9019-7b6fd15b732c",
+  "versionCounter": 2,
+  "sourceWorkflowId": null,
+  "triggerCount": 1,
+  "nodes": [
+    {
+      "id": "2aa1bfd1-4660-4fdc-aefc-965a9de5b2b8",
+      "name": "Read me",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -420
+      ],
+      "parameters": {
+        "content": "## Nextcloud Deck -> The Pass\nEvery minute: reads the board, takes the open cards in the **feed** stacks, sends each to The Pass. The Pass skips ones it already has (source `nextcloud-deck` + `board:card`).\n\n**Settings** (all plain text):\n- `board_id`: 2 = HimboTeam\n- `feed_stacks`: comma list, blank = every stack\n- `checklist_mode`: `project` = a card with `- [ ]` items becomes a project with those as tasks; `single` = every card is one task\n- `label_filter`: only cards with one of these labels (blank = all)\n- `skip_labels`: leave out cards with these labels\n\nNotes carry `deck_stack`, `deck_labels`, `deck_card` lines for bucketing later.",
+        "width": 560,
+        "height": 340
+      }
+    },
+    {
+      "id": "b4b705f6-050f-4fdc-8912-0b46b981f7a2",
+      "name": "Every minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "91bb955f-40ed-4d45-9f1f-8604c452b280",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "4f652f9e-e5b8-4ac7-92e4-2bdea32d5325",
+              "name": "nextcloud_url",
+              "value": "https://team.cunt.support",
+              "type": "string"
+            },
+            {
+              "id": "58603338-edbb-414d-a171-b1d8ef5c7402",
+              "name": "board_id",
+              "value": "2",
+              "type": "string"
+            },
+            {
+              "id": "02862a22-425b-434a-8b69-c529703e21b9",
+              "name": "feed_stacks",
+              "value": "Backlog, To Do, Doing",
+              "type": "string"
+            },
+            {
+              "id": "77bbc2cf-452b-4d25-979b-6fb266ebb639",
+              "name": "checklist_mode",
+              "value": "project",
+              "type": "string"
+            },
+            {
+              "id": "79d15e65-ad93-470a-a923-a39c2220b874",
+              "name": "label_filter",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "7844460b-89f7-4c05-a299-fcc8c7b8545a",
+              "name": "skip_labels",
+              "value": "To review",
+              "type": "string"
+            },
+            {
+              "id": "fd05e31a-a537-4d0b-ad50-741ad06fe56c",
+              "name": "pass_url",
+              "value": "http://df1896f6-the-pass:8787",
+              "type": "string"
+            },
+            {
+              "id": "6b25bb67-5c99-4e9d-bb9a-5fd816fee886",
+              "name": "pass_token",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "5d1f0c1e-7a4b-4c2e-9f61-min0age0secs",
+              "name": "min_age_seconds",
+              "value": "120",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "367b36dc-f936-4e55-a6f1-7b2561540665",
+      "name": "Deck board (stacks + cards)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Settings').first().json.nextcloud_url.replace(/\\/$/, '') }}/index.php/apps/deck/api/v1.0/boards/{{ $('Settings').first().json.board_id }}/stacks",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "OCS-APIRequest",
+              "value": "true"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "c03d0c74-673f-487c-bd22-526fa2f8d1ea",
+      "name": "One item per Deck card",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node (Run Once for All Items).\n// Input: GET /boards/{id}/stacks as text in json.data (stacks with their cards).\n// Output: one item per Deck card to send to The Pass: { path, body }.\nconst S = $('Settings').first().json;\nconst list = (v) => String(v || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);\nconst feed = list(S.feed_stacks);          // blank = every stack\nconst onlyLabels = list(S.label_filter);   // blank = any card\nconst skipLabels = list(S.skip_labels);    // blank = skip none\nconst minAge = Number(S.min_age_seconds || 0);   // skip brand-new cards (gives the inbox time to label them)\nconst nowSec = Date.now() / 1000;\nconst mode = String(S.checklist_mode || 'project').trim().toLowerCase(); // project | single\nconst base = String(S.nextcloud_url || '').replace(/\\/$/, '');\nconst board = String(S.board_id);\nconst CHECK = /^\\s*[-*+]\\s+\\[( |x|X)\\]\\s+(.+?)\\s*$/;\n\nlet stacks = [];\ntry { stacks = JSON.parse($input.first().json.data || '[]'); } catch (e) { throw new Error('Deck did not return JSON: ' + String($input.first().json.data).slice(0, 200)); }\nstacks.sort((a, b) => (a.order - b.order) || (a.id - b.id));\n\nconst out = [];\nfor (const stack of stacks) {\n  const stackName = String(stack.title || '').trim();\n  if (feed.length && !feed.includes(stackName.toLowerCase())) continue;\n  for (const card of stack.cards || []) {\n    if (card.archived || card.deletedAt || card.done) continue;\n    if (minAge && Number(card.createdAt) && nowSec - Number(card.createdAt) < minAge) continue;\n    const labels = (card.labels || []).map((l) => String(l.title || '').trim()).filter(Boolean);\n    const lower = labels.map((l) => l.toLowerCase());\n    if (onlyLabels.length && !lower.some((l) => onlyLabels.includes(l))) continue;\n    if (skipLabels.length && lower.some((l) => skipLabels.includes(l))) continue;\n\n    const open = [];\n    const rest = [];\n    for (const line of String(card.description || '').split(/\\r?\\n/)) {\n      const m = line.match(CHECK);\n      if (!m) rest.push(line);\n      else if (m[1] === ' ') open.push(m[2]);   // ticked items are already done; leave them out\n    }\n    const notes = [\n      'deck_stack: ' + stackName,\n      'deck_labels: ' + (labels.join(', ') || '-'),\n      'deck_card: ' + base + '/index.php/apps/deck/board/' + board + '/card/' + card.id,\n      card.duedate ? 'deck_due: ' + card.duedate : '',\n      '',\n      rest.join('\\n').trim(),\n    ].filter((x, i) => x !== '' || i === 4).join('\\n').trim();\n\n    const common = { title: String(card.title || '').trim(), notes, source: 'nextcloud-deck', external_id: board + ':' + card.id };\n    if (!common.title) continue;\n    if (mode === 'project' && open.length) {\n      out.push({ json: { path: '/api/projects', kind: 'project', stack: stackName, body: { ...common, tasks: open, print_card: false } } });\n    } else {\n      out.push({ json: { path: '/api/tasks', kind: 'one-step', stack: stackName, body: common } });\n    }\n  }\n}\nreturn out;\n"
+      }
+    },
+    {
+      "id": "5f95b82c-d293-467a-8846-32b604c0a012",
+      "name": "Send to The Pass",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.pass_url.replace(/\\/$/, '') + $json.path }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Pass-Token",
+              "value": "={{ $('Settings').first().json.pass_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Every minute": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Deck board (stacks + cards)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deck board (stacks + cards)": {
+      "main": [
+        [
+          {
+            "node": "One item per Deck card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per Deck card": {
+      "main": [
+        [
+          {
+            "node": "Send to The Pass",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "nodeGroups": [],
+  "settings": {
+    "saveManualExecutions": true,
+    "saveDataSuccessExecution": "none",
+    "executionOrder": "v1"
+  },
+  "staticData": {
+    "node:Every minute": {
+      "recurrenceRules": [
+        null
+      ],
+      "recurrenceRuleSignatures": [
+        null
+      ]
+    }
+  },
+  "meta": null,
+  "tags": [],
+  "activeVersion": {
+    "versionId": "7e2075a3-65a8-46c8-9019-7b6fd15b732c",
+    "workflowId": "x3klWeuwb43iTREz",
+    "nodes": [
+      {
+        "id": "2aa1bfd1-4660-4fdc-aefc-965a9de5b2b8",
+        "name": "Read me",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          -20,
+          -420
+        ],
+        "parameters": {
+          "content": "## Nextcloud Deck -> The Pass\nEvery minute: reads the board, takes the open cards in the **feed** stacks, sends each to The Pass. The Pass skips ones it already has (source `nextcloud-deck` + `board:card`).\n\n**Settings** (all plain text):\n- `board_id`: 2 = HimboTeam\n- `feed_stacks`: comma list, blank = every stack\n- `checklist_mode`: `project` = a card with `- [ ]` items becomes a project with those as tasks; `single` = every card is one task\n- `label_filter`: only cards with one of these labels (blank = all)\n- `skip_labels`: leave out cards with these labels\n\nNotes carry `deck_stack`, `deck_labels`, `deck_card` lines for bucketing later.",
+          "width": 560,
+          "height": 340
+        }
+      },
+      {
+        "id": "b4b705f6-050f-4fdc-8912-0b46b981f7a2",
+        "name": "Every minute",
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2,
+        "position": [
+          0,
+          0
+        ],
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "field": "minutes",
+                "minutesInterval": 1
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": "91bb955f-40ed-4d45-9f1f-8604c452b280",
+        "name": "Settings",
+        "type": "n8n-nodes-base.set",
+        "typeVersion": 3.4,
+        "position": [
+          220,
+          0
+        ],
+        "parameters": {
+          "assignments": {
+            "assignments": [
+              {
+                "id": "4f652f9e-e5b8-4ac7-92e4-2bdea32d5325",
+                "name": "nextcloud_url",
+                "value": "https://team.cunt.support",
+                "type": "string"
+              },
+              {
+                "id": "58603338-edbb-414d-a171-b1d8ef5c7402",
+                "name": "board_id",
+                "value": "2",
+                "type": "string"
+              },
+              {
+                "id": "02862a22-425b-434a-8b69-c529703e21b9",
+                "name": "feed_stacks",
+                "value": "Backlog, To Do, Doing",
+                "type": "string"
+              },
+              {
+                "id": "77bbc2cf-452b-4d25-979b-6fb266ebb639",
+                "name": "checklist_mode",
+                "value": "project",
+                "type": "string"
+              },
+              {
+                "id": "79d15e65-ad93-470a-a923-a39c2220b874",
+                "name": "label_filter",
+                "value": "",
+                "type": "string"
+              },
+              {
+                "id": "7844460b-89f7-4c05-a299-fcc8c7b8545a",
+                "name": "skip_labels",
+                "value": "To review",
+                "type": "string"
+              },
+              {
+                "id": "fd05e31a-a537-4d0b-ad50-741ad06fe56c",
+                "name": "pass_url",
+                "value": "http://df1896f6-the-pass:8787",
+                "type": "string"
+              },
+              {
+                "id": "6b25bb67-5c99-4e9d-bb9a-5fd816fee886",
+                "name": "pass_token",
+                "value": "",
+                "type": "string"
+              },
+              {
+                "id": "5d1f0c1e-7a4b-4c2e-9f61-min0age0secs",
+                "name": "min_age_seconds",
+                "value": "120",
+                "type": "string"
+              }
+            ]
+          },
+          "options": {}
+        }
+      },
+      {
+        "id": "367b36dc-f936-4e55-a6f1-7b2561540665",
+        "name": "Deck board (stacks + cards)",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          440,
+          0
+        ],
+        "parameters": {
+          "method": "GET",
+          "url": "={{ $('Settings').first().json.nextcloud_url.replace(/\\/$/, '') }}/index.php/apps/deck/api/v1.0/boards/{{ $('Settings').first().json.board_id }}/stacks",
+          "authentication": "genericCredentialType",
+          "genericAuthType": "httpBasicAuth",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "OCS-APIRequest",
+                "value": "true"
+              },
+              {
+                "name": "Accept",
+                "value": "application/json"
+              }
+            ]
+          },
+          "options": {
+            "response": {
+              "response": {
+                "responseFormat": "text",
+                "outputPropertyName": "data"
+              }
+            }
+          }
+        },
+        "credentials": {
+          "httpBasicAuth": {
+            "id": "2pVRbfA3hi9CP8U0",
+            "name": "Nextcloud (Logan)"
+          }
+        }
+      },
+      {
+        "id": "c03d0c74-673f-487c-bd22-526fa2f8d1ea",
+        "name": "One item per Deck card",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          660,
+          0
+        ],
+        "parameters": {
+          "jsCode": "// n8n Code node (Run Once for All Items).\n// Input: GET /boards/{id}/stacks as text in json.data (stacks with their cards).\n// Output: one item per Deck card to send to The Pass: { path, body }.\nconst S = $('Settings').first().json;\nconst list = (v) => String(v || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);\nconst feed = list(S.feed_stacks);          // blank = every stack\nconst onlyLabels = list(S.label_filter);   // blank = any card\nconst skipLabels = list(S.skip_labels);    // blank = skip none\nconst minAge = Number(S.min_age_seconds || 0);   // skip brand-new cards (gives the inbox time to label them)\nconst nowSec = Date.now() / 1000;\nconst mode = String(S.checklist_mode || 'project').trim().toLowerCase(); // project | single\nconst base = String(S.nextcloud_url || '').replace(/\\/$/, '');\nconst board = String(S.board_id);\nconst CHECK = /^\\s*[-*+]\\s+\\[( |x|X)\\]\\s+(.+?)\\s*$/;\n\nlet stacks = [];\ntry { stacks = JSON.parse($input.first().json.data || '[]'); } catch (e) { throw new Error('Deck did not return JSON: ' + String($input.first().json.data).slice(0, 200)); }\nstacks.sort((a, b) => (a.order - b.order) || (a.id - b.id));\n\nconst out = [];\nfor (const stack of stacks) {\n  const stackName = String(stack.title || '').trim();\n  if (feed.length && !feed.includes(stackName.toLowerCase())) continue;\n  for (const card of stack.cards || []) {\n    if (card.archived || card.deletedAt || card.done) continue;\n    if (minAge && Number(card.createdAt) && nowSec - Number(card.createdAt) < minAge) continue;\n    const labels = (card.labels || []).map((l) => String(l.title || '').trim()).filter(Boolean);\n    const lower = labels.map((l) => l.toLowerCase());\n    if (onlyLabels.length && !lower.some((l) => onlyLabels.includes(l))) continue;\n    if (skipLabels.length && lower.some((l) => skipLabels.includes(l))) continue;\n\n    const open = [];\n    const rest = [];\n    for (const line of String(card.description || '').split(/\\r?\\n/)) {\n      const m = line.match(CHECK);\n      if (!m) rest.push(line);\n      else if (m[1] === ' ') open.push(m[2]);   // ticked items are already done; leave them out\n    }\n    const notes = [\n      'deck_stack: ' + stackName,\n      'deck_labels: ' + (labels.join(', ') || '-'),\n      'deck_card: ' + base + '/index.php/apps/deck/board/' + board + '/card/' + card.id,\n      card.duedate ? 'deck_due: ' + card.duedate : '',\n      '',\n      rest.join('\\n').trim(),\n    ].filter((x, i) => x !== '' || i === 4).join('\\n').trim();\n\n    const common = { title: String(card.title || '').trim(), notes, source: 'nextcloud-deck', external_id: board + ':' + card.id };\n    if (!common.title) continue;\n    if (mode === 'project' && open.length) {\n      out.push({ json: { path: '/api/projects', kind: 'project', stack: stackName, body: { ...common, tasks: open, print_card: false } } });\n    } else {\n      out.push({ json: { path: '/api/tasks', kind: 'one-step', stack: stackName, body: common } });\n    }\n  }\n}\nreturn out;\n"
+        }
+      },
+      {
+        "id": "5f95b82c-d293-467a-8846-32b604c0a012",
+        "name": "Send to The Pass",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          880,
+          0
+        ],
+        "parameters": {
+          "method": "POST",
+          "url": "={{ $('Settings').first().json.pass_url.replace(/\\/$/, '') + $json.path }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "X-Pass-Token",
+                "value": "={{ $('Settings').first().json.pass_token }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "contentType": "json",
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify($json.body) }}",
+          "options": {}
+        }
+      }
+    ],
+    "connections": {
+      "Every minute": {
+        "main": [
+          [
+            {
+              "node": "Settings",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Settings": {
+        "main": [
+          [
+            {
+              "node": "Deck board (stacks + cards)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Deck board (stacks + cards)": {
+        "main": [
+          [
+            {
+              "node": "One item per Deck card",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "One item per Deck card": {
+        "main": [
+          [
+            {
+              "node": "Send to The Pass",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "nodeGroups": [],
+    "authors": "Logan Nuttall",
+    "name": null,
+    "description": null,
+    "autosaved": false,
+    "createdAt": "2026-10-07T22:17:20.224Z",
+    "updatedAt": "2026-10-07T22:17:20.224Z",
+    "workflowPublishHistory": [
+      {
+        "id": 5,
+        "workflowId": "x3klWeuwb43iTREz",
+        "versionId": "7e2075a3-65a8-46c8-9019-7b6fd15b732c",
+        "event": "activated",
+        "userId": "233c9db3-94a0-460b-98cb-080a7f48d676",
+        "createdAt": "2026-10-07T22:17:20.268Z"
+      },
+      {
+        "id": 11,
+        "workflowId": "x3klWeuwb43iTREz",
+        "versionId": "7e2075a3-65a8-46c8-9019-7b6fd15b732c",
+        "event": "activated",
+        "userId": "233c9db3-94a0-460b-98cb-080a7f48d676",
+        "createdAt": "2026-10-07T22:20:50.952Z"
+      },
+      {
+        "id": 10,
+        "workflowId": "x3klWeuwb43iTREz",
+        "versionId": "7e2075a3-65a8-46c8-9019-7b6fd15b732c",
+        "event": "deactivated",
+        "userId": "233c9db3-94a0-460b-98cb-080a7f48d676",
+        "createdAt": "2026-10-07T22:20:50.949Z"
+      }
+    ]
+  }
+}

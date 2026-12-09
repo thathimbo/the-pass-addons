@@ -1,0 +1,78 @@
+# The Pass shared inbox: Home Assistant front doors -> n8n inbox -> Nextcloud Deck HimboTeam > Backlog ("To review").
+# Added Oct 7, 2026. Separate from the old Help Inbox package and touches nothing in it.
+# Sends through notify.pass_inbox -> /config/bin/pass_inbox_post.sh (curl to http://a0d7b954-n8n:5678/webhook/inbox).
+# command_line is used (not rest_command) so this loads with a reload, no restart.
+
+command_line:
+  - notify:
+      name: pass_inbox
+      command: "sh /config/bin/pass_inbox_post.sh"
+      command_timeout: 75
+
+automation:
+  - id: pass_inbox_webhook
+    alias: "The Pass inbox: webhook (Siri, share sheet, email)"
+    description: >-
+      POST JSON {"text": "...", "source": "siri", "source_id": "optional", "notes": "optional", "url": "optional"}
+      to /api/webhook/<webhook_id below>. Works from outside the house (local_only false).
+    mode: queued
+    max: 25
+    triggers:
+      - trigger: webhook
+        webhook_id: "[REDACTED_INBOX_WEBHOOK_ID]"
+        allowed_methods: [POST, PUT]
+        local_only: false
+    variables:
+      b: >-
+        {% if trigger.json is defined and trigger.json is mapping %}{{ trigger.json }}{% elif trigger.data is defined and trigger.data %}{{ dict(trigger.data) }}{% else %}{{ {} }}{% endif %}
+      note_text: "{{ (b.get('text') or b.get('note') or b.get('title') or '') | string | trim }}"
+    conditions:
+      - condition: template
+        value_template: "{{ note_text != '' }}"
+    actions:
+      - action: notify.pass_inbox
+        data:
+          message: >-
+            {{ {"text": note_text,
+                "source": (b.get('source') or 'webhook') | string,
+                "source_id": (b.get('source_id') or '') | string,
+                "captured_at": (b.get('captured_at') or now().isoformat()) | string,
+                "notes": (b.get('notes') or '') | string,
+                "url": (b.get('url') or '') | string} | to_json }}
+
+  - id: pass_inbox_voice
+    alias: "The Pass inbox: Assist voice"
+    description: 'Say "pass note ...", "remind me about ..." or "add ... to the pass" to Home Assistant Assist.'
+    mode: queued
+    max: 10
+    triggers:
+      - trigger: conversation
+        command:
+          - "pass note {text}"
+          - "remind me about {text}"
+          - "add {text} to the pass"
+    actions:
+      - action: notify.pass_inbox
+        data:
+          message: >-
+            {{ {"text": trigger.slots.text | string, "source": "ha-voice",
+                "source_id": "", "captured_at": now().isoformat()} | to_json }}
+      - set_conversation_response: "Got it. It's in the inbox for review."
+
+  - id: pass_inbox_send_failed
+    alias: "The Pass inbox: say so if a note didn't go through"
+    description: "pass_inbox_post.sh saves undelivered notes to /config/pass_inbox_unsent.jsonl; this posts a notification."
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: event
+        event_type: system_log_event
+    conditions:
+      - condition: template
+        value_template: "{{ 'pass_inbox_post' in (trigger.event.data.message | join(' ')) }}"
+    actions:
+      - action: persistent_notification.create
+        data:
+          notification_id: pass_inbox_unsent
+          title: "A note didn't reach The Pass inbox"
+          message: "It's saved in /config/pass_inbox_unsent.jsonl, so nothing is lost. It can be re-sent once n8n is back."

@@ -1,0 +1,140 @@
+# =============================================================================
+# AUDIT LOG + PRINTED-ITEM ACKNOWLEDGEMENTS (2026-10-07)
+# -----------------------------------------------------------------------------
+# /config/audit.db (SQLite, written by /config/bin/audit.py) is the audit trail
+# of the bot work: every raw notification/email/text/inbox item as it arrives,
+# every sorting decision (rules vs Grok, the Grok request and response, the
+# section, print_now), every slip (printed, skipped, which items), every
+# fallback/error, n8n inbox + curator decisions, and every QR acknowledgement.
+#
+# WRITE (any source on the LAN or the HA docker network):
+#   POST http://192.168.1.92:8123/api/webhook/<audit webhook id below>
+#        {"table": "events", "row": {"source": "...", "kind": "...", "ref": "...", "data": {...}}}
+#   (or a list of those). Tables: raw, items, decisions, grok_calls, prints, events.
+#   HA scripts call shell_command.audit_add directly. A failed write never
+#   stops a print: audit.py always exits 0.
+#
+# READ (read-only; the database is opened with mode=ro + query_only):
+#   * HA: Developer tools > Actions > "Audit: look at the log" (script.audit_view)
+#     with preset recent | slips | grok | errors | counts | raw | events | acks,
+#     or item + arg=<audit id>, or sql="SELECT ...". Tick "return response".
+#   * REST: POST /api/services/script/audit_view?return_response  {"preset": "slips"}
+#   * SSH:  python3 /config/bin/audit.py tail 40   |   ... sql "SELECT ..."
+#
+# ACK: printed items and slips carry a QR with an N-code ("N" + 8 characters;
+# The Pass's own codes are C/S + 6, so they can't collide). The desk scanner
+# posts it to The Pass /api/scan; The Pass doesn't know it, logs "unknown" and
+# emits scan.received to its webhook, which points here. This marks it
+# acknowledged in the audit DB and fires pass_notification_acked.
+# =============================================================================
+
+shell_command:
+  audit_add: "python3 /config/bin/audit.py add --b64 {{ b64 }}"
+  audit_query: "python3 /config/bin/audit.py view --b64 {{ b64 }}"
+  audit_ack: "python3 /config/bin/audit.py ack --code {{ code }}"
+
+script:
+  audit_view:
+    alias: "Audit: look at the log"
+    icon: mdi:database-search
+    mode: parallel
+    description: >-
+      Read-only look at /config/audit.db. Run with "return response".
+    fields:
+      preset:
+        description: recent, slips, grok, errors, counts, raw, events, acks, item
+        example: recent
+        selector:
+          select:
+            options: [recent, slips, grok, errors, counts, raw, events, acks, item]
+      arg:
+        description: For preset=item, the audit id (from pass_notification_sorted).
+        selector:
+          text:
+      sql:
+        description: Optional read-only SELECT instead of a preset.
+        selector:
+          text:
+            multiline: true
+      limit:
+        default: 50
+        selector:
+          number:
+            min: 1
+            max: 500
+    sequence:
+      - action: shell_command.audit_query
+        response_variable: out
+        data:
+          b64: >-
+            {{ {'preset': preset | default('recent', true), 'arg': arg | default('', true),
+                'sql': sql | default('', true), 'limit': limit | default(50, true) | int}
+               | to_json | base64_encode }}
+      - variables:
+          result: >-
+            {{ (out.stdout | from_json) if out.returncode == 0 and out.stdout | trim
+               else {'ok': false, 'error': out.stderr | default('') } }}
+      - stop: done
+        response_variable: result
+
+automation:
+  - id: audit_log_webhook
+    alias: "Audit: log from any source (webhook)"
+    mode: queued
+    max: 50
+    max_exceeded: silent
+    triggers:
+      - trigger: webhook
+        webhook_id: ${HA_WEBHOOK_ID_AUDIT}
+        allowed_methods: [POST]
+        local_only: true
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.json is defined and trigger.json is not none and trigger.json | count > 0 }}"
+    actions:
+      - action: shell_command.audit_add
+        continue_on_error: true
+        data:
+          b64: "{{ trigger.json | to_json | base64_encode }}"
+
+  - id: pass_notification_ack_scan
+    alias: "Audit: scanned N-code marks a printed notification seen"
+    mode: queued
+    max: 20
+    triggers:
+      - trigger: webhook
+        webhook_id: ${HA_WEBHOOK_ID_PASS_SCAN}
+        allowed_methods: [POST]
+        local_only: true
+    variables:
+      code: >-
+        {{ ((trigger.json.data | default({})).code | default('')) | upper
+           | regex_replace('[^A-Z0-9]', '') }}
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ trigger.json.event | default('') == 'scan.received'
+             and code | length == 9 and code[:1] == 'N' }}
+    actions:
+      - action: shell_command.audit_ack
+        response_variable: out
+        continue_on_error: true
+        data:
+          code: "{{ code }}"
+      - variables:
+          a: >-
+            {{ (out.stdout | from_json) if out is defined and out.returncode == 0
+               and out.stdout | trim else {'ok': false} }}
+      - if:
+          - condition: template
+            value_template: "{{ a.ok and a.found }}"
+        then:
+          - event: pass_notification_acked
+            event_data:
+              code: "{{ a.code }}"
+              slip: "{{ a.slip }}"
+              scope: "{{ a.scope }}"
+              audit_ids: "{{ a.ikeys }}"
+              label: "{{ a.label }}"
+              first: "{{ a.first }}"
+              printed_at: "{{ a.printed_at }}"

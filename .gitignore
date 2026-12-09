@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+addon/app/data/
+addon/app/out/
+
+# Secrets: never commit
+*.env
+!tools/scanner/pass-scanner.env
+secrets.yaml
+htc-secrets-*
+
+# ESPHome build output
+firmware/**/.esphome/
+firmware/**/.pioenvs/
+firmware/**/.piolibdeps/
+
+# macOS
+.DS_Store

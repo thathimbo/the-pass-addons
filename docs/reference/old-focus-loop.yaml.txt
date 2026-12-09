@@ -1,0 +1,883 @@
+# =============================================================================
+# FOCUS — the work loop.
+# -----------------------------------------------------------------------------
+# Logan's loop, in his words:
+#   big task comes in -> broken into bite-size subtasks -> project prints to a
+#   LABEL -> label goes on the physical kanban -> scan the label -> playlist of
+#   chunks loads -> first chunk prints as a RECEIPT ticket -> pomodoro starts ->
+#   finish it, scan the ticket -> "how'd it go?" red/yellow/green -> either the
+#   next chunk prints, or go pick a different label -> at 25 min the timer ends,
+#   the digest of everything that arrived while working prints, 5 min break,
+#   repeat.
+#
+# TWO PRINTERS, TWO ROLES — this mirrors a real kitchen:
+#   LABEL (Polono PL80e, 4x6, durable)  = the PROJECT card that lives on the board
+#   RECEIPT (ESC/POS, cheap, ephemeral) = the single CHUNK you are doing now
+#
+# WHAT THE BREAK DIGEST IS FOR (corrected by Logan 2026-08-12): it is an
+# ANTI-PANIC device, not a silence device. Printing is NEVER globally suppressed:
+#   * urgent things print immediately, block or no block
+#   * finishing a subtask prints the next ticket
+#   * only the PERIODIC NON-URGENT digests hold during a block, and land in one
+#     batch at the break — so picking up the phone never means discovering
+#     "300 new notifications" cold.
+# The deferral lives as a condition on the two *_digest automations, NOT in
+# binary_sensor.help_printing_ok. Do not move it back into the gate.
+#
+# Codes: p:<asana_task_gid> on a project label, t:as:<subtask_gid> on a chunk
+# ticket. Scanned via packages/kds.yaml.
+# =============================================================================
+
+input_text:
+  focus_project_gid:
+    name: Focus project gid
+    icon: mdi:folder-play
+    max: 40
+  focus_project_name:
+    name: Focus project
+    icon: mdi:folder-text
+    max: 120
+  focus_chunk_gid:
+    name: Focus chunk gid
+    icon: mdi:playlist-play
+    max: 40
+  focus_chunk_name:
+    name: Focus chunk
+    icon: mdi:format-list-checks
+    max: 200
+  # HELD = the one genuinely new piece of state the routing semantics need.
+  # Red means "I did not finish this." The chunk stays open in Asana and stays
+  # HIS — it is put down, not dropped, and not ticked off.
+  focus_held_gid:
+    name: Focus held chunk gid
+    icon: mdi:pause-circle
+    max: 40
+  focus_held_name:
+    name: Focus held chunk
+    icon: mdi:pause-box
+    max: 200
+
+input_select:
+  # The door into the loop that does NOT require a printed label to scan.
+  # Populated from the live Asana backlog by script.focus_refresh_backlog.
+  focus_backlog:
+    name: Backlog
+    icon: mdi:inbox-full
+    options:
+      - "press refresh"
+
+input_datetime:
+  focus_held_at:
+    name: Focus chunk held at
+    icon: mdi:clock-alert-outline
+    has_date: true
+    has_time: true
+
+input_boolean:
+  focus_block_active:
+    name: Focus block active
+    icon: mdi:timer-lock
+
+input_number:
+  focus_pomodoro_minutes:
+    name: Pomodoro length
+    icon: mdi:timer
+    min: 10
+    max: 60
+    step: 5
+    mode: box
+  focus_break_minutes:
+    name: Break length
+    icon: mdi:coffee
+    min: 3
+    max: 20
+    step: 1
+    mode: box
+
+timer:
+  focus_pomodoro:
+    name: Pomodoro
+    icon: mdi:timer-sand
+    restore: true
+  focus_break:
+    name: Break
+    icon: mdi:coffee-outline
+    restore: true
+
+shell_command:
+  # Downscale an image so it fits a viewer's pixel cap. PIL only exists in the
+  # core container, so this has to be a shell_command — the add-on sandbox has
+  # no PIL and cannot load a compiled wheel (noexec on every writable mount).
+  img_resize: >-
+    python3 /config/bin/img_resize.py '{{ src }}' '{{ dst }}'
+    {{ max_px | default(1800) }}
+
+  # 4x6 PROJECT label for the kanban board (PL80e via CUPS on the media server).
+  project_label_render: >-
+    python3 /config/bin/project_label.py render --gid '{{ gid }}'
+    --title '{{ title | replace("'", "") }}' --chunks {{ chunks | default(0) }}
+    --done {{ done | default(0) }} --due '{{ due | default('') }}'
+    --category '{{ category | default('') }}' --effort '{{ effort | default('') }}'
+    --next '{{ next_chunk | default('') | replace("'", "") }}'
+  # The PL80e moved off the Mac and onto the Pi's own CUPS add-on (2026-08-16).
+  # The Mac was two separate silent-failure classes deep — a queue bound to the
+  # wrong backend, and a driver filter with no execute permission — and it also
+  # meant labels depended on a laptop being awake. The Pi is the thing that is
+  # always up, so the printer now hangs off the same box as everything else.
+  project_label_print: >-
+    python3 /config/bin/ipp_print.py
+    ipp://da0dade1-cups:631/printers/PL80e /config/www/project_label.png image/png
+  focus_next: "python3 /config/bin/focus.py next --task '{{ task }}'"
+  focus_playlist: "python3 /config/bin/focus.py playlist --task '{{ task }}'"
+  focus_complete: "python3 /config/bin/focus.py complete --subtask '{{ subtask }}'"
+  focus_projects: "python3 /config/bin/focus.py projects"
+  focus_split: >-
+    python3 /config/bin/focus.py split --task '{{ task }}' --b64 {{ steps_b64 }}
+
+script:
+  # ------------------------------------------------------- make the label ----
+  # The physical artifact the whole loop hangs off. Print it, stick it on the
+  # board; scanning it later starts the work.
+  project_label:
+    alias: "Focus: print a project label"
+    icon: mdi:label-variant
+    mode: single
+    fields:
+      task:
+        name: Asana task gid
+        required: true
+      title:
+        name: Title override
+        required: false
+      category:
+        required: false
+      due:
+        required: false
+    sequence:
+      - action: shell_command.focus_playlist
+        data:
+          task: "{{ task }}"
+        response_variable: pl
+      - variables:
+          info: >-
+            {{ (pl.stdout | from_json) if pl.returncode == 0 and pl.stdout | trim
+               else {'ok': false} }}
+      - action: shell_command.project_label_render
+        data:
+          gid: "{{ task }}"
+          title: "{{ title | default(info.get('project', 'Untitled'), true) }}"
+          chunks: "{{ info.get('total', 0) }}"
+          done: "{{ info.get('done', 0) }}"
+          due: "{{ due | default('', true) }}"
+          category: "{{ category | default('', true) }}"
+          next_chunk: "{{ (info.get('next') or {}).get('name', '') }}"
+        response_variable: rendered
+      - if:
+          - condition: template
+            value_template: >-
+              {{ rendered.returncode == 0
+                 and (rendered.stdout | from_json).get('ok', false) }}
+        then:
+          - action: shell_command.project_label_print
+            continue_on_error: true
+          - action: script.brain_note
+            data:
+              kind: event
+              source: focus
+              text: >-
+                Printed project label: {{ info.get('project', task) }}
+                ({{ info.get('total', 0) }} chunks)
+        else:
+          - action: script.brain_say
+            data:
+              title: Label render failed
+              message: "{{ rendered.stdout | default('no output', true) }}"
+              urgency: normal
+              surface: push
+
+  # ---------------------------------------------------- scan a project label --
+  focus_start_project:
+    alias: "Focus: start a project from its label"
+    icon: mdi:play-box
+    mode: restart
+    fields:
+      task:
+        name: Asana task gid
+        required: true
+    sequence:
+      - action: shell_command.focus_next
+        data:
+          task: "{{ task }}"
+        response_variable: nxt
+      - variables:
+          info: >-
+            {{ (nxt.stdout | from_json) if nxt.returncode == 0 and nxt.stdout | trim
+               else {'ok': false} }}
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ info.get('finished', false) }}"
+            sequence:
+              - action: script.brain_say
+                data:
+                  title: Project finished
+                  message: >-
+                    "{{ info.get('project') }}" has no chunks left. Take the label
+                    off the board and grab another.
+                  urgency: normal
+          - conditions:
+              - condition: template
+                value_template: "{{ info.get('next') is not none }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.focus_project_gid
+                data:
+                  value: "{{ task }}"
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.focus_project_name
+                data:
+                  value: "{{ info.get('project', '')[:120] }}"
+              - action: script.focus_serve_chunk
+                data:
+                  chunk_gid: "{{ info['next']['gid'] }}"
+                  chunk_name: "{{ info['next']['name'] }}"
+                  remaining: "{{ info.get('remaining', 0) }}"
+        default:
+          - action: script.brain_say
+            data:
+              title: Could not load that project
+              message: >-
+                Scanned label {{ task }} but Asana returned nothing. Has it been
+                broken into subtasks yet?
+              urgency: normal
+
+  # --------------------------------------------------- print one chunk ticket --
+  focus_serve_chunk:
+    alias: "Focus: serve a chunk"
+    icon: mdi:ticket-account
+    mode: restart
+    fields:
+      chunk_gid:
+        required: true
+      chunk_name:
+        required: true
+      remaining:
+        required: false
+    sequence:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.focus_chunk_gid
+        data:
+          value: "{{ chunk_gid }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.focus_chunk_name
+        data:
+          value: "{{ chunk_name[:200] }}"
+      # Serving the chunk that was on hold IS the resume. Clear the hold, or
+      # the Work view shows the same chunk as both "on hold" and "on the pass"
+      # — caught by the first real end-to-end run, 2026-08-18.
+      - if:
+          - condition: template
+            # `| string` is load-bearing: a numeric-looking gid passed through a
+            # template arrives as an int, and int == str is silently False.
+            value_template: >-
+              {{ chunk_gid | string == states('input_text.focus_held_gid') }}
+        then:
+          - action: script.focus_clear_hold
+      - action: script.ticket_print
+        data:
+          title: "{{ chunk_name }}"
+          next_action: >-
+            START HERE
+            {{- ' · ' ~ remaining ~ ' left in ' ~ states('input_text.focus_project_name')
+                if remaining is defined else '' }}
+          code: "t:as:{{ chunk_gid }}"
+          station: NOW
+          effort: "{{ states('input_number.focus_pomodoro_minutes') | int }} min"
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.focus_block_active
+      # Start the clock ONLY if it is not already running. The pomodoro spans
+      # several chunks; restarting it per chunk means finishing bite-size work
+      # quickly would push the break out forever and it would never fire.
+      - if:
+          - condition: state
+            entity_id: timer.focus_pomodoro
+            state: idle
+        then:
+          - action: timer.start
+            target:
+              entity_id: timer.focus_pomodoro
+            data:
+              duration: >-
+                {{ '%02d:%02d:00' | format(
+                     (states('input_number.focus_pomodoro_minutes') | int(25)) // 60,
+                     (states('input_number.focus_pomodoro_minutes') | int(25)) % 60) }}
+
+  # -------------------------------------------- chunk finished -> how'd it go --
+  focus_chunk_done:
+    alias: "Focus: chunk finished"
+    icon: mdi:check-decagram
+    mode: restart
+    fields:
+      subtask:
+        required: false
+    sequence:
+      - variables:
+          gid: "{{ subtask | default(states('input_text.focus_chunk_gid'), true) }}"
+      - condition: template
+        value_template: "{{ gid not in ['', 'unknown', 'unavailable'] }}"
+      # NOTHING is ticked off here. Scanning the ticket means "I am putting this
+      # down" — it does NOT mean "I finished it". Only the ROUTING answer knows
+      # whether it was finished, so completion lives in the green/yellow branches
+      # of focus_rating_response. Putting focus_complete back here makes red
+      # structurally impossible: the subtask would already be closed in Asana.
+      - action: script.brain_note
+        data:
+          kind: event
+          source: focus
+          text: >-
+            Put down chunk: {{ states('input_text.focus_chunk_name') }}
+            ({{ states('input_text.focus_project_name') }})
+      # R/Y/G is a ROUTING decision, not a difficulty score. It answers
+      # "what should happen next", and each colour moves his body differently.
+      - action: notify.mobile_app_local_phone
+        data:
+          title: "How'd it go?"
+          message: "{{ states('input_text.focus_chunk_name') }}"
+          data:
+            tag: focus-rating
+            actions:
+              - action: "FOCUS_RATE::green"
+                title: Done — more like this
+              - action: "FOCUS_RATE::yellow"
+                title: Done — switch it up
+              - action: "FOCUS_RATE::red"
+                title: Didn't finish
+
+  # -------------------------------------------------- the routing primitives --
+  # Tick the chunk off in Asana. Called ONLY from the green/yellow branches,
+  # because only those two mean "this is finished".
+  focus_complete_chunk:
+    alias: "Focus: tick the chunk off in Asana"
+    icon: mdi:check
+    mode: queued
+    max: 10
+    fields:
+      gid:
+        required: false
+    sequence:
+      - variables:
+          target_gid: "{{ gid | default(states('input_text.focus_chunk_gid'), true) }}"
+          chunk: "{{ states('input_text.focus_chunk_name') }}"
+      - condition: template
+        value_template: "{{ target_gid not in ['', 'unknown', 'unavailable'] }}"
+      - action: shell_command.focus_complete
+        data:
+          subtask: "{{ target_gid }}"
+        continue_on_error: true
+      - action: script.brain_note
+        data:
+          kind: event
+          source: focus
+          text: >-
+            Finished chunk: {{ chunk }} ({{ states('input_text.focus_project_name') }})
+      # Finishing something clears any hold on it.
+      - if:
+          - condition: template
+            value_template: "{{ states('input_text.focus_held_gid') == target_gid }}"
+        then:
+          - action: script.focus_clear_hold
+
+  # Send him to the board. THE WALK IS THE POINT — for yellow and red it is the
+  # context switch itself, which is why green must never call this.
+  focus_to_the_board:
+    alias: "Focus: go pick another label"
+    icon: mdi:walk
+    mode: restart
+    fields:
+      why:
+        required: false
+    sequence:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.focus_chunk_gid
+        data:
+          value: ""
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.focus_chunk_name
+        data:
+          value: ""
+      - action: script.brain_say
+        data:
+          title: Go pick a different card
+          message: >-
+            {{ why | default('Stand up, walk to the board, scan a different label.', true) }}
+          urgency: normal
+
+  # Red + "put it on hold": the chunk stays open and stays his, but he is done
+  # with it for now. This is the state that made red impossible before.
+  focus_hold_chunk:
+    alias: "Focus: put this chunk down"
+    icon: mdi:pause-octagon
+    mode: restart
+    sequence:
+      - variables:
+          held_gid: "{{ states('input_text.focus_chunk_gid') }}"
+          held_name: "{{ states('input_text.focus_chunk_name') }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.focus_held_gid
+        data:
+          value: "{{ held_gid }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.focus_held_name
+        data:
+          value: "{{ held_name[:200] }}"
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.focus_held_at
+        data:
+          datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+      - action: script.brain_note
+        data:
+          kind: event
+          source: focus
+          text: >-
+            HELD (not finished): {{ held_name }}
+            ({{ states('input_text.focus_project_name') }})
+      - action: script.focus_to_the_board
+        data:
+          why: >-
+            "{{ held_name }}" is on hold — not done, still yours.
+            Stand up, go to the board, scan a different label.
+
+  focus_clear_hold:
+    alias: "Focus: clear the hold"
+    icon: mdi:play-circle
+    mode: restart
+    sequence:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.focus_held_gid
+        data:
+          value: ""
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.focus_held_name
+        data:
+          value: ""
+
+  # ------------------------------------------------- getting IN without paper --
+  # The loop is scan-first by design, but a scanner and a printed label were the
+  # ONLY way in. That meant any hiccup in either locked him out of his own
+  # system entirely. These two give a screen-based door to the same machinery —
+  # they do not replace the board, they just make it reachable.
+  focus_refresh_backlog:
+    alias: "Focus: refresh the backlog list"
+    icon: mdi:refresh
+    mode: restart
+    sequence:
+      - action: shell_command.focus_projects
+        response_variable: pr
+      - variables:
+          info: >-
+            {{ (pr.stdout | from_json) if pr.returncode == 0 and pr.stdout | trim
+               else {'projects': []} }}
+          opts: >-
+            {% set ns = namespace(o=[]) %}
+            {% for p in info.get('projects', []) %}
+            {% set ns.o = ns.o + [ p.name[:58] ~ '  ·  ' ~ p.gid ] %}
+            {% endfor %}
+            {{ ns.o if ns.o | count > 0 else ['backlog is empty'] }}
+      - action: input_select.set_options
+        target:
+          entity_id: input_select.focus_backlog
+        data:
+          options: "{{ opts }}"
+
+  focus_start_selected:
+    alias: "Focus: start the selected project"
+    icon: mdi:play-circle-outline
+    mode: restart
+    sequence:
+      - variables:
+          gid: "{{ states('input_select.focus_backlog').split('·') | last | trim }}"
+      - condition: template
+        value_template: "{{ gid is match('^[0-9]{6,}$') }}"
+      - action: script.focus_start_project
+        data:
+          task: "{{ gid }}"
+
+  # Three no-argument wrappers. The CYD framework's PerformHaAction(entity,
+  # action) helper can only call <domain>.<action> on an entity — it cannot
+  # pass a `rating` field — so the panel needs one script per colour. They are
+  # thin on purpose: all three route through focus_route, so the physical
+  # buttons, the phone actions and the dashboard can never mean different
+  # things by the same colour.
+  focus_rate_green:
+    alias: "Focus: green — done, more like this"
+    icon: mdi:check-circle
+    mode: queued
+    max: 5
+    sequence:
+      - action: script.focus_route
+        data:
+          rating: green
+
+  focus_rate_yellow:
+    alias: "Focus: yellow — done, switch it up"
+    icon: mdi:shuffle-variant
+    mode: queued
+    max: 5
+    sequence:
+      - action: script.focus_route
+        data:
+          rating: yellow
+
+  focus_rate_red:
+    alias: "Focus: red — didn't finish"
+    icon: mdi:pause-octagon
+    mode: queued
+    max: 5
+    sequence:
+      - action: script.focus_route
+        data:
+          rating: red
+
+  # Print the board card for whatever project is currently loaded, so a label
+  # can be (re)made from the screen without knowing any gids.
+  focus_label_current:
+    alias: "Focus: print the current project's label"
+    icon: mdi:printer
+    mode: single
+    sequence:
+      - variables:
+          gid: "{{ states('input_text.focus_project_gid') }}"
+      - condition: template
+        value_template: "{{ gid is match('^[0-9]{6,}$') }}"
+      - action: script.project_label
+        data:
+          task: "{{ gid }}"
+
+  # The routing decision, in ONE place. The phone notification actions and the
+  # on-screen buttons both call this, so the two surfaces can never drift.
+  focus_route:
+    alias: "Focus: route on the red/yellow/green answer"
+    icon: mdi:sign-direction
+    mode: queued
+    max: 10
+    fields:
+      rating:
+        required: true
+    sequence:
+      - variables:
+          chunk: "{{ states('input_text.focus_chunk_name') }}"
+      - action: script.brain_note
+        data:
+          kind: event
+          source: focus
+          text: "Routed {{ rating }}: {{ chunk }}"
+      - choose:
+          # GREEN — finished, on a roll. Next ticket prints where he already is.
+          - conditions:
+              - condition: template
+                value_template: "{{ rating == 'green' }}"
+            sequence:
+              - action: script.focus_complete_chunk
+              - action: script.focus_advance
+          # YELLOW — finished, wants a different texture. The walk IS the switch.
+          - conditions:
+              - condition: template
+                value_template: "{{ rating == 'yellow' }}"
+            sequence:
+              - action: script.focus_complete_chunk
+              - action: script.focus_to_the_board
+                data:
+                  why: >-
+                    "{{ chunk }}" is done. Stand up, go to the board,
+                    and scan something with a different flavour.
+        # RED — did NOT finish. Nothing ticked off. Ask, don't assume.
+        default:
+          - action: notify.mobile_app_local_phone
+            data:
+              title: "Didn't finish — what do you need?"
+              message: "{{ chunk }}"
+              data:
+                tag: focus-red
+                actions:
+                  - action: "FOCUS_RED::more"
+                    title: More time
+                  - action: "FOCUS_RED::hold"
+                    title: Put it on hold
+
+  # After rating: next chunk, or go pick another label.
+  focus_advance:
+    alias: "Focus: serve next or send to the board"
+    icon: mdi:skip-next
+    mode: restart
+    sequence:
+      - action: shell_command.focus_next
+        data:
+          task: "{{ states('input_text.focus_project_gid') }}"
+        response_variable: nxt
+      - variables:
+          info: >-
+            {{ (nxt.stdout | from_json) if nxt.returncode == 0 and nxt.stdout | trim
+               else {'ok': false} }}
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ info.get('next') is not none }}"
+            sequence:
+              - action: script.focus_serve_chunk
+                data:
+                  chunk_gid: "{{ info['next']['gid'] }}"
+                  chunk_name: "{{ info['next']['name'] }}"
+                  remaining: "{{ info.get('remaining', 0) }}"
+        default:
+          - action: input_boolean.turn_off
+            target:
+              entity_id: input_boolean.focus_block_active
+          - action: script.brain_say
+            data:
+              title: Project done — pick another
+              message: >-
+                "{{ states('input_text.focus_project_name') }}" is finished.
+                Take its label off the board and scan a different one.
+              urgency: normal
+
+  # ------------------------------------------------------- the break digest --
+  # The payoff: everything that arrived during the block, printed once, now.
+  focus_break_digest:
+    alias: "Focus: print what came in while you worked"
+    icon: mdi:tray-arrow-down
+    mode: single
+    sequence:
+      - variables:
+          queued: >-
+            {{ state_attr('sensor.phone_notification_queue', 'queue') | default([], true) }}
+      # The BREAK slip is a time marker and always prints (Logan, 2026-10-07).
+      - action: escpos_printer.print_text_utf8
+        continue_on_error: true
+        data:
+          text: "BREAK"
+          align: center
+          bold: true
+          height: double
+          feed: 1
+          cut: none
+      - action: escpos_printer.print_text_utf8
+        continue_on_error: true
+        data:
+          text: >-
+            {{ states('input_number.focus_break_minutes') | int }} minutes.
+            {{ queued | count }} thing{{ '' if queued | count == 1 else 's' }}
+            came in during the pomodoro. Anything time-sensitive already printed.
+          align: left
+          cut: none
+      - if:
+          - condition: template
+            value_template: "{{ queued | count > 0 }}"
+        then:
+          - action: script.notif_print_digest
+            response_variable: slip
+            data:
+              items: "{{ queued }}"
+              slip_kind: break
+          - if:
+              - condition: template
+                value_template: "{{ (slip.consumed | default([])) | count > 0 }}"
+            then:
+              - event: notif_queue_flush
+                event_data:
+                  keys: "{{ slip.consumed }}"
+          - variables:
+              printed: "{{ slip.printed | default(false) }}"
+        else:
+          - variables:
+              printed: false
+      - if:
+          - condition: template
+            value_template: "{{ not printed }}"
+        then:
+          - action: escpos_printer.print_text_utf8
+            continue_on_error: true
+            data:
+              text: "Nothing new in a real section."
+              align: left
+              cut: partial
+
+automation:
+  # A project label scanned on the board.
+  - id: focus_label_scanned
+    alias: "Focus: project label scanned"
+    mode: restart
+    triggers:
+      - trigger: event
+        event_type: kds_scanned
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.event.data.code.startswith('p:') }}"
+    actions:
+      - action: script.focus_start_project
+        data:
+          task: "{{ trigger.event.data.code.split(':')[1] }}"
+
+  # A chunk ticket scanned = that chunk is finished.
+  - id: focus_chunk_scanned
+    alias: "Focus: chunk ticket scanned"
+    mode: restart
+    triggers:
+      - trigger: event
+        event_type: kds_scanned
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.event.data.code.startswith('t:as:') }}"
+    actions:
+      - action: script.focus_chunk_done
+        data:
+          subtask: "{{ trigger.event.data.code.split(':')[2] }}"
+
+  # The red/yellow/green answer.
+  - id: focus_rating_response
+    alias: "Focus: how'd it go response"
+    mode: queued
+    max: 10
+    triggers:
+      - trigger: event
+        event_type: mobile_app_notification_action
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.event.data.action is search('^FOCUS_RATE::') }}"
+    actions:
+      - action: script.focus_route
+        data:
+          rating: "{{ trigger.event.data.action.split('::')[1] }}"
+
+  # Red asked a question; this is the answer. Neither branch completes anything.
+  - id: focus_red_followup
+    alias: "Focus: didn't finish — more time or hold"
+    mode: queued
+    max: 10
+    triggers:
+      - trigger: event
+        event_type: mobile_app_notification_action
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.event.data.action is search('^FOCUS_RED::') }}"
+    actions:
+      - variables:
+          answer: "{{ trigger.event.data.action.split('::')[1] }}"
+          chunk: "{{ states('input_text.focus_chunk_name') }}"
+      - choose:
+          # MORE TIME — the chunk stays current and stays open. He still gets up:
+          # being stuck should not mean sitting there grinding at it.
+          - conditions:
+              - condition: template
+                value_template: "{{ answer == 'more' }}"
+            sequence:
+              - action: script.brain_note
+                data:
+                  kind: event
+                  source: focus
+                  text: "More time on: {{ chunk }}"
+              - if:
+                  - condition: state
+                    entity_id: timer.focus_pomodoro
+                    state: idle
+                then:
+                  - action: timer.start
+                    target:
+                      entity_id: timer.focus_pomodoro
+                    data:
+                      duration: >-
+                        {{ '%02d:%02d:00' | format(
+                             (states('input_number.focus_pomodoro_minutes') | int(25)) // 60,
+                             (states('input_number.focus_pomodoro_minutes') | int(25)) % 60) }}
+              - action: script.brain_say
+                data:
+                  title: Still yours
+                  message: >-
+                    "{{ chunk }}" stays on your ticket — nothing was ticked off.
+                    Get up and take a lap first, then pick it back up.
+                  urgency: normal
+        # PUT IT ON HOLD — record it and send him to the board.
+        default:
+          - action: script.focus_hold_chunk
+
+  # 25 minutes up: break, and the batched digest lands.
+  - id: focus_pomodoro_finished
+    alias: "Focus: pomodoro finished"
+    mode: single
+    triggers:
+      - trigger: event
+        event_type: timer.finished
+        event_data:
+          entity_id: timer.focus_pomodoro
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.focus_block_active
+      - action: timer.start
+        target:
+          entity_id: timer.focus_break
+        data:
+          duration: >-
+            {{ '00:%02d:00' | format(states('input_number.focus_break_minutes') | int(5)) }}
+      - action: script.focus_break_digest
+
+  - id: focus_break_finished
+    alias: "Focus: break finished"
+    mode: single
+    triggers:
+      - trigger: event
+        event_type: timer.finished
+        event_data:
+          entity_id: timer.focus_break
+    actions:
+      - action: script.brain_say
+        data:
+          title: Break's up
+          message: >-
+            {% set c = states('input_text.focus_chunk_name') %}
+            {{ 'Back to: ' ~ c if c not in ['', 'unknown'] else
+               'Scan a label to start something.' }}
+          urgency: normal
+          surface: push
+
+  # The block flag must not be able to stick. If the pomodoro is cancelled from a
+  # dashboard, or the session is simply abandoned, timer.cancelled fires rather
+  # than timer.finished — without this the flag stayed on and deferred digests
+  # forever, which is exactly the silent-failure class this system exists to avoid.
+  - id: focus_block_follows_timer
+    alias: "Focus: clear the block flag when the pomodoro stops"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: timer.focus_pomodoro
+        to: idle
+        for: "00:00:05"
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.focus_block_active
+
+  # The backlog picker is an input_select, so its options do not survive a
+  # restart — it came up reading "press refresh" and the Work view was dead on
+  # arrival until someone noticed the button. Fill it on boot. The manual
+  # refresh control stays; this only removes the cold start.
+  - id: focus_backlog_on_start
+    alias: "Focus: fill the backlog picker on startup"
+    mode: single
+    triggers:
+      - trigger: homeassistant
+        event: start
+    actions:
+      - delay: "00:00:30"
+      - action: script.focus_refresh_backlog

@@ -1,0 +1,254 @@
+# =============================================================================
+# SLEEP HOLD - printing is allowed by default, held only on evidence of sleep
+# (2026-10-09 8 PM; replaces the morning's "awake" gate, which blocked printing
+#  whenever activity sensors were quiet or not reporting)
+# =============================================================================
+# binary_sensor.logan_asleep is on ONLY with positive evidence:
+#   * an iPhone Focus is on (local_phone_focus / local_phone_focus_2), or
+#   * Pixel sleep confidence >= 90, reported in the last 20 minutes, or
+#   * overnight: inside the overnight window (default 02:00-10:00) AND a phone
+#     is on its charger (iPhone 17 or Pixel) AND no activity signal for 3+ hours.
+# Unknown / unavailable / missing sensors count as "no evidence" and never hold.
+# binary_sensor.logan_awake is kept as the plain opposite (for dashboards).
+# Activity stamping (awake_stamp_activity) is unchanged; it only feeds the
+# overnight quiet test now.
+# =============================================================================
+
+input_datetime:
+  logan_last_active:
+    name: Logan last active
+    icon: mdi:gesture-tap
+    has_date: true
+    has_time: true
+  awake_overnight_start:
+    name: "Sleep hold: overnight window starts"
+    icon: mdi:weather-night
+    has_date: false
+    has_time: true
+    initial: "02:00:00"
+  awake_overnight_end:
+    name: "Sleep hold: overnight window ends"
+    icon: mdi:weather-sunny
+    has_date: false
+    has_time: true
+    initial: "10:00:00"
+  logan_active_since:
+    name: Logan active since (current streak)
+    icon: mdi:timer-sand
+    has_date: true
+    has_time: true
+
+input_text:
+  logan_last_active_signal:
+    name: Logan last activity signal
+    max: 60
+
+input_number:
+  awake_settle_minutes:
+    name: "Awake: minutes of activity before printing"
+    icon: mdi:timer-sand
+    min: 0
+    max: 60
+    step: 1
+    initial: 8
+    mode: box
+  awake_overnight_quiet_hours:
+    name: "Sleep hold: hours without activity (overnight)"
+    icon: mdi:sleep
+    min: 1
+    max: 12
+    step: 0.5
+    initial: 3
+    mode: box
+  awake_quiet_minutes:
+    name: "Awake: minutes without activity before holding"
+    icon: mdi:sleep
+    min: 10
+    max: 240
+    step: 5
+    initial: 45
+    mode: box
+
+template:
+  - binary_sensor:
+      - name: Logan asleep
+        unique_id: logan_asleep
+        icon: mdi:sleep
+        state: >-
+          {% set t = now().timestamp() %}
+          {% set focus = is_state('binary_sensor.local_phone_focus', 'on')
+                         or is_state('binary_sensor.local_phone_focus_2', 'on') %}
+          {% set sc = states.sensor.pixel_10_pro_fold_sleep_confidence %}
+          {% set pixel_sleep = sc is not none and sc.state | is_number
+                               and sc.state | float(0) >= 90
+                               and (t - as_timestamp(sc.last_updated)) < 1200 %}
+          {% set last = state_attr('input_datetime.logan_last_active', 'timestamp') | float(0) %}
+          {% set hours = states('input_number.awake_overnight_quiet_hours') | float(3) %}
+          {% set quiet = last > 0 and (t - last) >= hours * 3600 %}
+          {% set s = states('input_datetime.awake_overnight_start') %}
+          {% set e = states('input_datetime.awake_overnight_end') %}
+          {% set ok = s not in ['unknown', 'unavailable', ''] and e not in ['unknown', 'unavailable', ''] %}
+          {% set a = today_at(s) if ok else now() %}
+          {% set b = today_at(e) if ok else now() %}
+          {% set in_window = ok and ((a <= now() < b) if a < b else (now() >= a or now() < b)) %}
+          {% set charging = states('sensor.local_phone_battery_state_2') in ['Charging', 'Full']
+                            or states('sensor.pixel_10_pro_fold_battery_state') in ['charging', 'full'] %}
+          {{ focus or pixel_sleep or (in_window and charging and quiet) }}
+        attributes:
+          reason: >-
+            {% set t = now().timestamp() %}
+            {% set r = [] %}
+            {% if is_state('binary_sensor.local_phone_focus', 'on') or is_state('binary_sensor.local_phone_focus_2', 'on') %}{% set r = r + ['iPhone Focus on'] %}{% endif %}
+            {% set sc = states.sensor.pixel_10_pro_fold_sleep_confidence %}
+            {% if sc is not none and sc.state | is_number and sc.state | float(0) >= 90 and (t - as_timestamp(sc.last_updated)) < 1200 %}{% set r = r + ['Pixel sleep confidence ' ~ sc.state] %}{% endif %}
+            {% set last = state_attr('input_datetime.logan_last_active', 'timestamp') | float(0) %}
+            {% set hours = states('input_number.awake_overnight_quiet_hours') | float(3) %}
+            {% set s = states('input_datetime.awake_overnight_start') %}
+            {% set e = states('input_datetime.awake_overnight_end') %}
+            {% set ok = s not in ['unknown', 'unavailable', ''] and e not in ['unknown', 'unavailable', ''] %}
+            {% set a = today_at(s) if ok else now() %}
+            {% set b = today_at(e) if ok else now() %}
+            {% set in_window = ok and ((a <= now() < b) if a < b else (now() >= a or now() < b)) %}
+            {% set charging = states('sensor.local_phone_battery_state_2') in ['Charging', 'Full']
+                              or states('sensor.pixel_10_pro_fold_battery_state') in ['charging', 'full'] %}
+            {% if in_window and charging and last > 0 and (t - last) >= hours * 3600 %}{% set r = r + ['overnight, on charger, quiet ' ~ ((t - last) / 3600) | round(1) ~ ' h'] %}{% endif %}
+            {{ r | join('; ') if r else 'no sleep evidence' }}
+          last_signal: "{{ states('input_text.logan_last_active_signal') }}"
+          hours_since_activity: >-
+            {% set last = state_attr('input_datetime.logan_last_active', 'timestamp') | float(0) %}
+            {{ ((now().timestamp() - last) / 3600) | round(1) if last else none }}
+
+      - name: Logan awake
+        unique_id: logan_awake
+        icon: mdi:eye-outline
+        state: "{{ not is_state('binary_sensor.logan_asleep', 'on') }}"
+
+automation:
+  - id: awake_stamp_activity
+    alias: "Awake: stamp Logan's activity"
+    description: Records the time of Logan's own device activity. See packages/awake.yaml.
+    mode: queued
+    max: 20
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.pixel_10_pro_fold_interactive
+        to: "on"
+        id: pixel_screen
+      - trigger: state
+        entity_id: binary_sensor.logans_mac_studio_active
+        to: "on"
+        id: mac_active
+      - trigger: time_pattern
+        minutes: "/5"
+        id: still_active
+      - trigger: state
+        entity_id: sensor.pixel_10_pro_fold_battery_state
+        from: [charging, full, not_charging]
+        to: discharging
+        id: pixel_unplugged
+      - trigger: state
+        entity_id: sensor.pixel_10_pro_fold_battery_state
+        from: discharging
+        to: charging
+        id: pixel_plugged
+      - trigger: state
+        entity_id: sensor.local_phone_battery_state_2
+        from: [Charging, Full]
+        to: Not Charging
+        id: iphone17_unplugged
+      - trigger: state
+        entity_id: sensor.local_phone_battery_state_2
+        from: Not Charging
+        to: Charging
+        id: iphone17_plugged
+      - trigger: state
+        entity_id: sensor.local_phone_steps_2
+        id: iphone17_steps
+      - trigger: state
+        entity_id:
+          - binary_sensor.lounge_steelcase_desk_basic_physical_up_button
+          - binary_sensor.lounge_steelcase_desk_basic_physical_down_button
+        to: "on"
+        id: desk_button
+      - trigger: event
+        event_type: pass_notification_acked
+        id: receipt_scan
+    conditions:
+      - condition: template
+        value_template: >-
+          {% if trigger.id == 'still_active' %}
+            {{ is_state('binary_sensor.pixel_10_pro_fold_interactive', 'on')
+               or is_state('binary_sensor.logans_mac_studio_active', 'on') }}
+          {% elif trigger.id == 'iphone17_steps' %}
+            {{ trigger.from_state is not none and trigger.to_state is not none
+               and trigger.from_state.state | is_number and trigger.to_state.state | is_number
+               and trigger.to_state.state | float(0) > trigger.from_state.state | float(0) }}
+          {% else %}
+            {{ true }}
+          {% endif %}
+    actions:
+      - variables:
+          signal: >-
+            {% if trigger.id == 'still_active' %}
+              {{ 'pixel_screen_on' if is_state('binary_sensor.pixel_10_pro_fold_interactive', 'on') else 'mac_active_on' }}
+            {% else %}{{ trigger.id }}{% endif %}
+          prev: "{{ state_attr('input_datetime.logan_last_active', 'timestamp') | float(0) }}"
+          gap_min: "{{ ((now().timestamp() - prev) / 60) | round(1) }}"
+          new_streak: "{{ (now().timestamp() - prev) > states('input_number.awake_quiet_minutes') | float(45) * 60 }}"
+      - if:
+          - condition: template
+            value_template: "{{ new_streak }}"
+        then:
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: input_datetime.logan_active_since
+            data:
+              timestamp: "{{ now().timestamp() }}"
+          - action: shell_command.audit_add
+            continue_on_error: true
+            data:
+              b64: >-
+                {{ {'table': 'events', 'row': {'source': 'awake', 'kind': 'activity_start',
+                    'ref': signal, 'data': {'signal': signal, 'minutes_since_previous': gap_min}}}
+                   | to_json | base64_encode }}
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.logan_last_active
+        data:
+          timestamp: "{{ now().timestamp() }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.logan_last_active_signal
+        data:
+          value: "{{ signal }}"
+
+  - id: awake_audit_changes
+    alias: "Awake: audit-log awake and printing changes"
+    mode: queued
+    max: 10
+    triggers:
+      - trigger: state
+        entity_id:
+          - binary_sensor.logan_asleep
+          - binary_sensor.help_printing_ok
+        not_from: [unknown, unavailable]
+        not_to: [unknown, unavailable]
+    actions:
+      - action: shell_command.audit_add
+        continue_on_error: true
+        data:
+          b64: >-
+            {{ {'table': 'events', 'row': {'source': 'awake',
+                'kind': trigger.to_state.object_id ~ '_' ~ trigger.to_state.state,
+                'ref': trigger.entity_id,
+                'data': {'from': trigger.from_state.state, 'to': trigger.to_state.state,
+                         'last_signal': states('input_text.logan_last_active_signal'),
+                         'asleep_reason': state_attr('binary_sensor.logan_asleep', 'reason'),
+                         'hours_since_activity': state_attr('binary_sensor.logan_asleep', 'hours_since_activity'),
+                         'home': states('person.logan'),
+                         'focus': states('binary_sensor.local_phone_focus'),
+                         'focus_iphone17': states('binary_sensor.local_phone_focus_2'),
+                         'printer_online': states('binary_sensor.lounge_esc_pos_printer_desk_online'),
+                         'receipt_switch': states('input_boolean.help_receipt_printing')}}}
+               | to_json | base64_encode }}

@@ -1,0 +1,15 @@
+[Unit]
+Description=The Pass: USB barcode scanner -> The Pass /api/scan
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=PASS_URL=http://192.168.1.92:8787
+Environment=PASS_SCANNER_DEVICE=auto
+Environment=PASS_SCANNER_GRAB=1
+ExecStart=/usr/bin/python3 %h/.local/bin/pass-scanner.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

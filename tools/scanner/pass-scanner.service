@@ -1,0 +1,22 @@
+[Unit]
+Description=The Pass: USB barcode scanner -> http://192.168.1.92:8787/api/scan
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/pass-scanner
+ExecStart=/usr/bin/python3 /usr/local/bin/pass-scanner.py
+Restart=always
+RestartSec=3
+# Needs only read access to /dev/input/event* (group "input"); no root.
+DynamicUser=yes
+SupplementaryGroups=input
+DeviceAllow=char-input r
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

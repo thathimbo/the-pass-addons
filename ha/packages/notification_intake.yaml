@@ -1,0 +1,713 @@
+# =============================================================================
+# 2026-10-07 — LOGAN'S RECEIPT-SLIP MARKS (worksheet "receipt slips", 8:24 PM)
+#   * Grok sorts (bin/notif_sort.py, key in secrets.yaml as xai_api_key);
+#     whole-word rules are the fallback when Grok is slow, down, or not allowed
+#     to read an app (Signal, Telegram, Authenticator, MyChart, Doximity, Scruff).
+#   * Slip headings: FROM PEOPLE / HAS A DATE / MONEY AND ACCOUNTS /
+#     IN OTHER APPS / EVERYTHING ELSE. No order-like wording on paper.
+#   * Right away: texts from any person (contact or not), missed calls from
+#     contacts, things with a clock on them, and alerts Grok judges need
+#     knowing now (fraud, 2FA, outage, delivery problem — often short codes).
+#   * Never in FROM PEOPLE: political/fundraising, newsletters, company mail.
+#   * Slip every hour on the hour; a slip with nothing in a real section does
+#     not print and its items roll into the next one.
+#   * Off paper: only Gmail's "Syncing new mail".
+#   * Old Asana triage (sensor.triage_do_now) no longer feeds anything here.
+#   * Every item and decision is written to /config/audit.db (bin/audit.py),
+#     every classified item fires `pass_notification_sorted`, and printed items
+#     and slips carry an N-code QR; scanning it fires `pass_notification_acked`
+#     (packages/audit_log.yaml).
+# The original file is backed up under /config/backups/receipt-2026-10-07/.
+# =============================================================================
+
+# =============================================================================
+# NOTIFICATION INTAKE — unified incoming-stuff stream
+# =============================================================================
+# One normalized feed no matter which source delivers:
+#   - esphome.ancs_notification / ancs_incoming_call events from the ANCS
+#     BLE bridge (works for ANY paired iPhone — main + spare in parallel;
+#     iphone_name says which one delivered). BLE = flaky; kept as bonus, not
+#     trusted as the primary source (it silently died 2026-08-12).
+#   - Android companion-app "Last notification" sensors (network-based,
+#     works away from home; enable per-phone in the companion app)
+#   - EMAIL: imap_content events from the IMAP integration (add via UI:
+#     Settings > Devices & Services > IMAP). Fires per new message.
+#   - BEEPER: webhook ${HA_WEBHOOK_ID_BEEPER_INTAKE}, fed by bin/beeper_intake_bridge.py
+#     running on the media-server Mac mini next to Beeper Desktop (same
+#     curl-to-webhook pattern as mac_compute_guard.sh — no deps on HA's side).
+#     app arrives as "beeper-<accountID>", so the existing substring
+#     classification just works (imessage/whatsapp -> PEOPLE,
+#     signal/telegram -> GO LOOK).
+#   - RSS: feedreader events (add feeds via UI: Settings > Devices & Services
+#     > Feedreader). Printed under their own HEADLINES section.
+#
+# Dedup: when both iPhones are home and bonded, the bridge fires the same
+# notification once per phone; an identical title+message within 120 s is
+# swallowed. Cross-platform apps mirrored on the Pixel dedupe the same way.
+#
+# Output:
+#   sensor.last_phone_notification  (state = title; attributes: title,
+#     message, app, source, channel, received)
+#   + a logbook entry per captured notification (browsable history)
+#
+# Nothing is auto-filed into the Help Inbox — this is capture only.
+#
+# RECEIPT ROUTING — REWRITTEN 2026-08-16 to Logan's spec. The old rule was
+# "does the text contain the word urgent", which is useless: senders write
+# "urgent" constantly and the people who matter never do. The question is not
+# how loud something is, it is WHO IT IS FROM and WHETHER IT HAS A CLOCK.
+#
+#   PERSON        a real human messaging HIM — texts, DMs, calls.
+#                 → prints the moment it arrives.
+#   TIME-SENSITIVE something with a clock on it: a parcel out for delivery,
+#                 time to start getting ready, a call starting soon, a client
+#                 asking to book. → prints the moment it arrives.
+#   EVERYTHING ELSE → the queue, printed in one half-hourly digest.
+#
+# ONE CLASSIFIER, ONE PLACE. automation.notif_route_incoming decides, then
+# either prints or fires `notif_queue_add`. The queue no longer watches the
+# notification sensor itself, so the two can never disagree about what is
+# urgent — which they previously could, because the same keyword test was
+# written out twice.
+#
+# NOTHING PRINTS TWICE. bin/print_ledger.py keeps a durable on-disk record of
+# every key that has hit paper. The digest used to rebuild its DECIDE block
+# from the LIVE sensor.triage_do_now every 30 minutes, so "Fix failed Uber
+# payment" printed on every single run for a day after Logan had actually
+# fixed it — the fastest possible way to train someone to ignore the printer.
+# Items that arrive while printing is blocked still join the queue, so nothing
+# is lost; they just cannot come back a second time.
+# =============================================================================
+
+shell_command:
+  # Atomic filter-and-mark: returns only the keys that have never printed.
+  print_ledger_claim: "python3 /config/bin/print_ledger.py claim --b64 {{ b64 }}"
+  # Grok + rules sorter and slip renderer. Always exits 0 with JSON on stdout.
+  notif_sort: "python3 /config/bin/notif_sort.py --b64 {{ b64 }}"
+
+template:
+  - triggers:
+      - trigger: event
+        event_type: esphome.ancs_notification
+        id: ancs
+      - trigger: event
+        event_type: esphome.ancs_incoming_call
+        id: call
+      - trigger: state
+        entity_id:
+          - sensor.pixel_10_pro_fold_last_notification
+          - sensor.motorola_razr_ultra_2025_last_notification
+        id: android
+      - trigger: event
+        event_type: imap_content
+        id: email
+      - trigger: webhook
+        webhook_id: ${HA_WEBHOOK_ID_BEEPER_INTAKE}
+        allowed_methods:
+          - POST
+        local_only: true
+        id: beeper
+      - trigger: event
+        event_type: feedreader
+        id: rss
+    variables:
+      incoming: >-
+        {% if trigger.id == 'ancs' %}
+          {{ {'title': trigger.event.data.title | default(''),
+              'message': trigger.event.data.message | default(''),
+              'app': trigger.event.data.app_id | default(''),
+              'source': trigger.event.data.iphone_name | default('iPhone'),
+              'channel': 'ancs',
+              'clearable': true} }}
+        {% elif trigger.id == 'call' %}
+          {{ {'title': 'Incoming call',
+              'message': trigger.event.data.caller | default('unknown caller'),
+              'app': trigger.event.data.app_id | default('phone'),
+              'source': trigger.event.data.iphone_name | default('iPhone'),
+              'channel': 'ancs',
+              'clearable': true} }}
+        {% elif trigger.id == 'email' %}
+          {{ {'title': trigger.event.data.subject | default('(no subject)') | truncate(120, true),
+              'message': (trigger.event.data.text | default('') | trim)[:300],
+              'app': 'email',
+              'source': trigger.event.data.sender | default('email'),
+              'channel': 'email',
+              'clearable': true} }}
+        {% elif trigger.id == 'beeper' %}
+          {{ {'title': trigger.json.title | default(''),
+              'message': (trigger.json.message | default(''))[:300],
+              'app': trigger.json.app | default('beeper'),
+              'source': trigger.json.source | default('Beeper'),
+              'channel': 'beeper',
+              'clearable': true} }}
+        {% elif trigger.id == 'rss' %}
+          {{ {'title': trigger.event.data.title | default('') | truncate(120, true),
+              'message': (trigger.event.data.summary | default('')
+                          | striptags | trim)[:200],
+              'app': 'rss',
+              'source': trigger.event.data.link | default('rss')
+                        | regex_replace('^https?://([^/]+).*$', '\\1'),
+              'channel': 'rss',
+              'clearable': true} }}
+        {% elif trigger.to_state is defined and trigger.to_state is not none
+              and trigger.to_state.state not in ['unknown', 'unavailable'] %}
+          {{ {'title': trigger.to_state.attributes.get('android.title', ''),
+              'message': trigger.to_state.attributes.get('android.text', ''),
+              'app': trigger.to_state.attributes.get('package',
+                                                    trigger.to_state.state),
+              'source': {'sensor.pixel_10_pro_fold_last_notification': 'Pixel Fold',
+                         'sensor.motorola_razr_ultra_2025_last_notification': 'Razr'}
+                        .get(trigger.entity_id,
+                             trigger.entity_id | replace('sensor.', '')
+                                               | replace('_last_notification', '')),
+              'channel': 'android',
+              'clearable': trigger.to_state.attributes.get('is_clearable', true)} }}
+        {% else %}
+          {{ {'title': '', 'message': '', 'app': '', 'source': '',
+              'channel': '', 'clearable': false} }}
+        {% endif %}
+      prev_state: "{{ states('sensor.last_phone_notification') }}"
+      prev_title: "{{ state_attr('sensor.last_phone_notification', 'title') or '' }}"
+      prev_message: "{{ state_attr('sensor.last_phone_notification', 'message') or '' }}"
+      prev_app: "{{ state_attr('sensor.last_phone_notification', 'app') or '' }}"
+      prev_source: "{{ state_attr('sensor.last_phone_notification', 'source') or '' }}"
+      prev_channel: "{{ state_attr('sensor.last_phone_notification', 'channel') or '' }}"
+      prev_received: "{{ state_attr('sensor.last_phone_notification', 'received') or '' }}"
+      is_dup: >-
+        {{ prev_title == incoming.title
+           and prev_message == incoming.message
+           and (now().timestamp() - (prev_received | as_timestamp(default=0))) < 120 }}
+      fresh: >-
+        {{ not is_dup
+           and (incoming.title != '' or incoming.message != '')
+           and incoming.clearable
+           and incoming.app not in ['io.homeassistant.companion.android',
+                                    'com.apple.mobilecal.notification'] }}
+    sensor:
+      - name: Last phone notification
+        unique_id: last_phone_notification
+        icon: mdi:cellphone-message
+        state: >-
+          {{ ((incoming.title or incoming.message)[:250]) if fresh else prev_state }}
+        attributes:
+          title: "{{ incoming.title if fresh else prev_title }}"
+          message: "{{ incoming.message if fresh else prev_message }}"
+          app: "{{ incoming.app if fresh else prev_app }}"
+          source: "{{ incoming.source if fresh else prev_source }}"
+          channel: "{{ incoming.channel if fresh else prev_channel }}"
+          received: "{{ now().isoformat() if fresh else prev_received }}"
+
+  # --------------------------------------------- digest queue (non-urgent) ---
+  # A DUMB SINK. automation.notif_route_incoming is the only thing that sorts on
+  # arrival; it pushes here via `notif_queue_add`. `notif_queue_flush` with a
+  # `keys` list (received stamps) removes only those items, so anything that
+  # lands while a slip is being sorted/printed stays for the next one. A flush
+  # without keys clears everything (old behaviour). Items that don't make a
+  # slip (nothing in a real section) simply stay and roll forward.
+  - triggers:
+      - trigger: event
+        event_type: notif_queue_add
+        id: add
+      - trigger: event
+        event_type: notif_queue_flush
+        id: flush
+    variables:
+      prev_queue: "{{ state_attr('sensor.phone_notification_queue', 'queue') or [] }}"
+      n_received: "{{ trigger.event.data.received | default('', true) if trigger.id == 'add' else '' }}"
+      flush_keys: "{{ trigger.event.data.get('keys') if trigger.id == 'flush' else none }}"
+      is_new: >-
+        {{ n_received != ''
+           and (prev_queue | selectattr('received', 'eq', n_received) | list | count) == 0 }}
+      new_queue: >-
+        {% if trigger.id == 'flush' and flush_keys is none %}
+          {{ [] }}
+        {% elif trigger.id == 'flush' %}
+          {{ prev_queue | rejectattr('received', 'in', flush_keys) | list }}
+        {% elif is_new %}
+          {{ (prev_queue + [{'title': trigger.event.data.title | default('', true),
+                             'message': (trigger.event.data.message | default('', true))[:200],
+                             'app': trigger.event.data.app | default('', true),
+                             'source': trigger.event.data.source | default('', true),
+                             'channel': trigger.event.data.channel | default('', true),
+                             'received': n_received,
+                             'ikey': trigger.event.data.ikey | default('', true),
+                             'section': trigger.event.data.section | default('', true),
+                             'urgent': trigger.event.data.urgent | default(false, true)}])[-150:] }}
+        {% else %}
+          {{ prev_queue }}
+        {% endif %}
+    sensor:
+      - name: Phone notification queue
+        unique_id: phone_notification_queue
+        icon: mdi:tray-full
+        state: "{{ new_queue | count }}"
+        attributes:
+          queue: "{{ new_queue }}"
+
+script:
+  notif_print_urgent:
+    alias: "Receipt: print an arriving notification"
+    icon: mdi:printer-alert
+    mode: queued
+    max: 10
+    fields:
+      title:
+        required: true
+      message:
+        required: false
+      source:
+        required: false
+      kind:
+        required: false
+      banner:
+        required: false
+      ack:
+        required: false
+    sequence:
+      # The banner says WHAT it is (a noun), never what to do about it.
+      - action: escpos_printer.print_text_utf8
+        data:
+          text: >-
+            {% set k = kind | default('', true) %}
+            {{ banner if banner | default('', true) else
+               'MESSAGE' if k == 'person' else 'MISSED CALL' if k == 'call'
+               else 'TIME-SENSITIVE' if k == 'timing' else 'ALERT' if k == 'alert'
+               else 'NOTIFICATION' }}
+          align: left
+          bold: true
+          cut: none
+      - action: escpos_printer.print_text_utf8
+        data:
+          text: "{{ title }}"
+          align: left
+          bold: true
+          height: double
+          cut: none
+      - action: escpos_printer.print_text_utf8
+        data:
+          text: >-
+            {{ (message | default('', true))[:300] }}
+            {{ '\n' }}via {{ source | default('phone', true) }} -
+            {{ now().strftime('%-I:%M %p') }}
+          align: left
+          cut: "{{ 'none' if ack | default('', true) else 'partial' }}"
+      - if:
+          - condition: template
+            value_template: "{{ ack | default('', true) != '' }}"
+        then:
+          - action: escpos_printer.print_qr
+            continue_on_error: true
+            data:
+              data: "{{ ack }}"
+              size: 4
+              align: left
+              cut: partial
+
+  notif_print_digest:
+    alias: "Receipt: print phone notification digest"
+    icon: mdi:printer-pos
+    mode: queued
+    max: 3
+    description: >-
+      Sorts the queued items (Grok, rules as fallback) and prints one slip:
+      FROM PEOPLE, HAS A DATE, MONEY AND ACCOUNTS, IN OTHER APPS, then one
+      compact EVERYTHING ELSE tally. If nothing lands in a real section, nothing
+      prints and the items stay queued. Returns {printed, consumed, slip}.
+      slip_kind: hourly | break | test. label: printed in the header (e.g. TEST).
+    fields:
+      items:
+        required: true
+      slip_kind:
+        required: false
+      label:
+        required: false
+    sequence:
+      - action: shell_command.notif_sort
+        response_variable: sorted_out
+        continue_on_error: true
+        data:
+          b64: >-
+            {{ {'mode': 'digest', 'items': items | default([], true),
+                'context': slip_kind | default('hourly', true),
+                'label': label | default('', true)} | to_json | base64_encode }}
+      - variables:
+          r: >-
+            {% if sorted_out is defined and sorted_out.returncode == 0 and sorted_out.stdout | trim %}
+              {% set o = sorted_out.stdout | from_json %}
+              {{ o if o.ok else {'ok': false, 'error': o.error} }}
+            {% else %}
+              {{ {'ok': false, 'error': 'notif_sort did not run'} }}
+            {% endif %}
+          # FAIL OPEN, BUT QUIETLY: if the sorter itself is broken, print a
+          # plain list rather than lose items. No buckets, no claims of meaning.
+          blocks: >-
+            {% if r.ok %}
+              {{ r.blocks | default([]) }}
+            {% else %}
+              {% set ns = namespace(l=[]) %}
+              {% for n in (items | default([], true))[-40:] %}
+                {% set t = (n.title | default('') | regex_replace('[^\x20-\x7E]', '') | trim) %}
+                {% if t and t != 'Syncing new mail' %}{% set ns.l = ns.l + ['* ' ~ t[:40]] %}{% endif %}
+              {% endfor %}
+              {{ [{'t': 'text', 'text': ('TEST - ' if label | default('', true) else '') ~ 'Since last slip',
+                   'bold': true, 'height': 'double', 'align': 'center'},
+                  {'t': 'text', 'text': 'EVERYTHING ELSE (unsorted)', 'bold': true},
+                  {'t': 'text', 'text': ns.l | join('\n')},
+                  {'t': 'text', 'text': '-' * 32 ~ '\n' ~ now().strftime('%a %-I:%M %p')}] }}
+            {% endif %}
+          do_print: >-
+            {{ (r.ok and r.print | default(false))
+               or (not r.ok and (items | default([], true)
+                                 | rejectattr('title', 'eq', 'Syncing new mail') | list | count) > 0) }}
+      - if:
+          - condition: template
+            value_template: "{{ do_print }}"
+        then:
+          - repeat:
+              for_each: "{{ blocks }}"
+              sequence:
+                - if:
+                    - condition: template
+                      value_template: "{{ repeat.item.t == 'qr' }}"
+                  then:
+                    - action: escpos_printer.print_qr
+                      continue_on_error: true
+                      data:
+                        data: "{{ repeat.item.data }}"
+                        size: "{{ repeat.item.size | default(4) }}"
+                        align: left
+                        cut: none
+                  else:
+                    - action: escpos_printer.print_text_utf8
+                      continue_on_error: true
+                      data:
+                        text: "{{ repeat.item.text }}"
+                        align: "{{ repeat.item.align | default('left') }}"
+                        bold: "{{ repeat.item.bold | default(false) }}"
+                        height: "{{ repeat.item.height | default('normal') }}"
+                        cut: none
+          - action: escpos_printer.cut
+            continue_on_error: true
+            data:
+              mode: partial
+          - action: shell_command.audit_add
+            continue_on_error: true
+            data:
+              b64: >-
+                {{ {'table': 'prints', 'row': {'slip': r.slip | default('fallback'),
+                    'kind': slip_kind | default('hourly', true), 'status': 'sent to printer',
+                    'error': none if r.ok else r.error}} | to_json | base64_encode }}
+      - repeat:
+          for_each: "{{ r.events | default([]) if r.ok else [] }}"
+          sequence:
+            - event: pass_notification_sorted
+              event_data:
+                audit_id: "{{ repeat.item.audit_id }}"
+                stage: "{{ repeat.item.stage }}"
+                section: "{{ repeat.item.section }}"
+                section_name: "{{ repeat.item.section_name }}"
+                print_now: "{{ repeat.item.print_now }}"
+                kind: "{{ repeat.item.kind }}"
+                by: "{{ repeat.item.by }}"
+                sender: "{{ repeat.item.sender }}"
+                app: "{{ repeat.item.app }}"
+                title: "{{ repeat.item.title }}"
+                person: "{{ repeat.item.person }}"
+                known: "{{ repeat.item.known }}"
+      - variables:
+          result: >-
+            {{ {'printed': do_print | bool,
+                'consumed': (r.consumed | default([])) if r.ok
+                            else ((items | default([], true)) | map(attribute='received') | list
+                                  if do_print and (slip_kind | default('hourly', true)) != 'test' else []),
+                'slip': r.slip | default(''), 'ok': r.ok} }}
+      - stop: done
+        response_variable: result
+
+automation:
+  # THE ONLY CLASSIFIER ON ARRIVAL. Every captured notification comes through
+  # here and leaves by one door: off paper, the printer now, or the queue.
+  # bin/notif_sort.py decides (Grok for anything that might need printing now,
+  # rules for the rest); the Jinja below is only the safety net if the sorter
+  # itself fails to run.
+  - id: notif_route_incoming
+    alias: "Receipt: route each notification — print now or digest it"
+    mode: queued
+    max: 25
+    triggers:
+      - trigger: state
+        entity_id: sensor.last_phone_notification
+    variables:
+      n_title: "{{ trigger.to_state.attributes.get('title') or '' }}"
+      n_message: "{{ trigger.to_state.attributes.get('message') or '' }}"
+      n_app: "{{ (trigger.to_state.attributes.get('app') or '') | lower }}"
+      n_raw_app: "{{ trigger.to_state.attributes.get('app') or '' }}"
+      n_source: "{{ trigger.to_state.attributes.get('source') or '' }}"
+      n_channel: "{{ trigger.to_state.attributes.get('channel') or '' }}"
+      n_received: "{{ trigger.to_state.attributes.get('received') or '' }}"
+      prev_received: >-
+        {{ trigger.from_state.attributes.get('received') if trigger.from_state else '' }}
+      hay: "{{ (n_title ~ ' ' ~ n_message) | lower }}"
+      # Safety-net only (used if notif_sort.py fails): app-based person test,
+      # now including OpenBubbles/Beeper/Google Messages package names.
+      fb_person: >-
+        {% set apps = ['sms','mobilesms','messaging','imessage','openbubbles','beeper',
+                       'whatsapp','signal','securesms','telegram','messenger','orca',
+                       'gvoice','googlevoice'] %}
+        {% set ns = namespace(hit=false) %}
+        {% for a in apps %}{% if a in n_app %}{% set ns.hit = true %}{% endif %}{% endfor %}
+        {{ ns.hit }}
+      fb_timing: >-
+        {% set pats = ['out for delivery','arriving today','arriving soon','your driver',
+                       'driver is','your dasher','starts in','starting soon','starting now',
+                       'time to leave','leave now','booking request','new booking'] %}
+        {% set ns = namespace(hit=false) %}
+        {% for p in pats %}{% if p in hay %}{% set ns.hit = true %}{% endif %}{% endfor %}
+        {{ ns.hit }}
+    conditions:
+      # Same notification re-reported is not a new notification.
+      - condition: template
+        value_template: "{{ n_received != '' and n_received != prev_received }}"
+    actions:
+      - action: shell_command.notif_sort
+        response_variable: sorted_out
+        continue_on_error: true
+        data:
+          b64: >-
+            {{ {'mode': 'route', 'item': {'title': n_title, 'message': n_message,
+                'app': n_raw_app, 'source': n_source, 'channel': n_channel,
+                'received': n_received}} | to_json | base64_encode }}
+      - variables:
+          res: >-
+            {% set o = (sorted_out.stdout | from_json)
+                 if sorted_out is defined and sorted_out.returncode == 0
+                    and sorted_out.stdout | trim else {} %}
+            {% if o.get('ok') %}
+              {{ o }}
+            {% else %}
+              {{ {'ok': false, 'section': 'off' if n_title == 'Syncing new mail' else '',
+                  'print_now': (fb_person or fb_timing) and n_title != 'Syncing new mail',
+                  'kind': 'person' if fb_person else 'timing', 'banner': '', 'ack': '',
+                  'ikey': '', 'by': 'yaml', 'title': n_title, 'message': n_message,
+                  'event': none} }}
+            {% endif %}
+      - if:
+          - condition: template
+            value_template: "{{ res.event is not none }}"
+        then:
+          - event: pass_notification_sorted
+            event_data:
+              audit_id: "{{ res.event.audit_id }}"
+              stage: "{{ res.event.stage }}"
+              section: "{{ res.event.section }}"
+              section_name: "{{ res.event.section_name }}"
+              print_now: "{{ res.event.print_now }}"
+              kind: "{{ res.event.kind }}"
+              by: "{{ res.event.by }}"
+              sender: "{{ res.event.sender }}"
+              app: "{{ res.event.app }}"
+              title: "{{ res.event.title }}"
+              person: "{{ res.event.person }}"
+              known: "{{ res.event.known }}"
+      - choose:
+          # Off paper entirely (only "Syncing new mail"). Still in the logbook
+          # and the audit DB.
+          - conditions:
+              - condition: template
+                value_template: "{{ res.section == 'off' }}"
+            sequence: []
+          - conditions:
+              - condition: template
+                value_template: >-
+                  {{ res.print_now and is_state('binary_sensor.help_printing_ok', 'on') }}
+            sequence:
+              - action: script.notif_print_urgent
+                data:
+                  title: "{{ res.title or n_title or 'Notification' }}"
+                  message: "{{ res.message if res.ok else n_message }}"
+                  source: "{{ n_source }}"
+                  kind: "{{ res.kind }}"
+                  banner: "{{ res.banner | default('') }}"
+                  ack: "{{ res.ack | default('') }}"
+              - action: shell_command.audit_add
+                continue_on_error: true
+                data:
+                  b64: >-
+                    {{ {'table': 'prints', 'row': {'slip': 'i-' ~ (res.ikey or n_received),
+                        'kind': 'instant', 'status': 'sent to printer',
+                        'ikeys': [res.ikey], 'text': res.title ~ ' / ' ~ (res.message or '')[:120]}}
+                       | to_json | base64_encode }}
+        # Everything else — and anything that WOULD have printed but arrived
+        # while printing is blocked — goes to the queue. Nothing is dropped.
+        default:
+          - event: notif_queue_add
+            event_data:
+              title: "{{ n_title }}"
+              message: "{{ n_message }}"
+              app: "{{ n_raw_app }}"
+              source: "{{ n_source }}"
+              channel: "{{ n_channel }}"
+              received: "{{ n_received }}"
+              ikey: "{{ res.ikey }}"
+              section: "{{ res.section }}"
+              urgent: "{{ res.print_now }}"
+
+  - id: notif_receipt_digest
+    alias: "Receipt: hourly phone notification digest"
+    description: >-
+      Top of every hour, and once when printing becomes possible again
+      (Logan wakes, comes home, printer back). Prints only when something lands in a real section
+      (people, has a date, money and accounts, in other apps); otherwise items roll
+      into the next slip. Pomodoro start/stop slips (focus.yaml) are separate
+      time markers and are unchanged.
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: time_pattern
+        minutes: 0
+        id: hourly
+      # Logan wakes up (or comes home, or the printer comes back): whatever was
+      # held prints as one slip, still skipped when nothing is in a real section.
+      - trigger: state
+        entity_id: binary_sensor.help_printing_ok
+        from: "off"
+        to: "on"
+        for: "00:02:00"
+        id: wake
+    conditions:
+      # Hold the periodic batch while a pomodoro is actually running — it lands
+      # in the break digest instead. Urgent items are NOT affected.
+      - condition: template
+        value_template: "{{ not is_state('timer.focus_pomodoro', 'active') }}"
+      - condition: state
+        entity_id: binary_sensor.help_printing_ok
+        state: "on"
+      - condition: template
+        value_template: "{{ (state_attr('sensor.phone_notification_queue', 'queue') or []) | count > 0 }}"
+    actions:
+      - action: script.notif_print_digest
+        response_variable: slip
+        data:
+          items: "{{ state_attr('sensor.phone_notification_queue', 'queue') }}"
+          slip_kind: "{{ 'wake' if trigger.id == 'wake' else 'hourly' }}"
+      - if:
+          - condition: template
+            value_template: "{{ slip is defined and (slip.consumed | default([])) | count > 0 }}"
+        then:
+          - event: notif_queue_flush
+            event_data:
+              keys: "{{ slip.consumed }}"
+
+  - id: phone_notification_logbook
+    alias: "Notification intake: log each capture to the logbook"
+    description: Browsable history of every captured phone notification.
+    mode: queued
+    max: 10
+    triggers:
+      - trigger: state
+        entity_id: sensor.last_phone_notification
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ trigger.to_state.state not in ['unknown', 'unavailable', 'none']
+             and (trigger.from_state is none
+                  or trigger.to_state.attributes.get('received')
+                     != trigger.from_state.attributes.get('received')) }}
+    actions:
+      - action: logbook.log
+        data:
+          name: "📨 {{ trigger.to_state.attributes.source }}"
+          message: >-
+            {{ trigger.to_state.attributes.title }}{%
+            if trigger.to_state.attributes.message %} —
+            {{ trigger.to_state.attributes.message }}{% endif %}
+            ({{ trigger.to_state.attributes.app }})
+          entity_id: sensor.last_phone_notification
+
+  # ---------------------------------------------------------------------------
+  # Feed watchdog — the intake feeds die silently (iPhone BLE unbonds, app
+  # sensor gets disabled), and nothing downstream notices. Alert Logan's phone
+  # once when the bridge drops, plus one daily nag at 10:00 while anything is
+  # stale, so a dead feed can't go unnoticed for days again.
+  - id: notif_feed_watchdog
+    alias: "Notification intake: feed watchdog"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.infrastructures_ancs_ha_bridge_logan_iphone_iphone_connected
+        to: "off"
+        for: "04:00:00"
+      - trigger: time
+        at: "10:00:00"
+    conditions:
+      # Only the normalized stream matters now — any one healthy source
+      # (email / Beeper / RSS / ANCS / Android) keeps this quiet. The ANCS
+      # bridge alone being down is no longer alert-worthy.
+      - condition: template
+        value_template: >-
+          {% set received = state_attr('sensor.last_phone_notification', 'received') %}
+          {{ received is none
+             or (now() - (received | as_datetime | as_local)) > timedelta(hours=24) }}
+    actions:
+      - action: notify.mobile_app_local_phone
+        data:
+          title: "📵 Notification intake is down"
+          message: >-
+            {% set received = state_attr('sensor.last_phone_notification', 'received') %}
+            No source has delivered anything in over 24h. Last capture:
+            {{ received | as_datetime | as_local | as_timestamp | timestamp_custom('%b %-d %-I:%M %p')
+               if received else 'never' }}.
+            Check: Beeper bridge on the media server, IMAP integration,
+            feedreader, ANCS bridge.
+
+  # ---------------------------------------------------------------------------
+  # AUDIT: every raw arrival, before any dedupe or filtering, with the full
+  # payload (Android extras included). Beeper's webhook can only have one
+  # listener, so Beeper items are audited by the router instead. A failed
+  # write never affects intake or printing.
+  - id: notif_audit_raw_intake
+    alias: "Notification intake: audit every raw arrival"
+    mode: queued
+    max: 50
+    max_exceeded: silent
+    triggers:
+      - trigger: event
+        event_type: esphome.ancs_notification
+        id: ancs
+      - trigger: event
+        event_type: esphome.ancs_incoming_call
+        id: call
+      - trigger: state
+        entity_id:
+          - sensor.pixel_10_pro_fold_last_notification
+          - sensor.motorola_razr_ultra_2025_last_notification
+        id: android
+      - trigger: event
+        event_type: imap_content
+        id: email
+      - trigger: event
+        event_type: feedreader
+        id: rss
+    actions:
+      - action: shell_command.audit_add
+        continue_on_error: true
+        data:
+          b64: >-
+            {% if trigger.id == 'android' %}
+              {% set a = trigger.to_state.attributes if trigger.to_state else {} %}
+              {% set row = {'kind': 'android', 'device': trigger.entity_id,
+                            'app': a.get('package', ''), 'sender': a.get('android.title', ''),
+                            'title': a.get('android.title', ''), 'body': a.get('android.text', ''),
+                            'payload': {'state': trigger.to_state.state if trigger.to_state else none,
+                                        'attributes': a}} %}
+            {% else %}
+              {% set d = trigger.event.data %}
+              {% set row = {'kind': trigger.id,
+                            'device': d.get('iphone_name', '') if trigger.id in ['ancs', 'call'] else '',
+                            'app': d.get('app_id', trigger.id),
+                            'sender': d.get('sender', d.get('caller', '')),
+                            'title': d.get('title', d.get('subject', '')),
+                            'body': (d.get('message', d.get('text', d.get('summary', ''))) | string)[:4000],
+                            'payload': d} %}
+            {% endif %}
+            {{ {'table': 'raw', 'row': row} | to_json | base64_encode }}
