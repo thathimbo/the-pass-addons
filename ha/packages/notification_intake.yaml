@@ -575,10 +575,11 @@ automation:
         for: "00:02:00"
         id: wake
     conditions:
-      # Hold the periodic batch while a pomodoro is actually running — it lands
-      # in the break digest instead. Urgent items are NOT affected.
-      - condition: template
-        value_template: "{{ not is_state('timer.focus_pomodoro', 'active') }}"
+      # Hold the periodic batch while an HTC timer is running or waiting for its
+      # rating — it prints when the step is rated (htc.yaml). Urgent items are NOT affected.
+      - condition: state
+        entity_id: binary_sensor.htc_focus_active
+        state: "off"
       - condition: state
         entity_id: binary_sensor.help_printing_ok
         state: "on"

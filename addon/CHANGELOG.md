@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0
+- **Time estimates.** Every step gets `estimate_min`, printed on its slip as `~N MIN`. Set it yourself
+  (API, desk page, `Step ~20` when capturing), or let Home Assistant's AI estimate it: option
+  `estimate_agent` = an AI Task entity, `ai_task`, or an Assist conversation agent id. Fallback
+  `estimate_default_min` (25). Needs `homeassistant_api` (added).
+- **Timer loop.** Scan a slip = its timer starts. Scan it again or let it run out = rate it:
+  green (done, this card's next step prints), yellow (done), red (+N min or put it back).
+  `GET /api/desk`, `POST /api/focus` (pause/resume/toggle/extend/finish/cancel),
+  `POST /api/focus/rate`, `GET /api/sessions`. New `focus.*` and `task.estimated` events.
+- **Scanner.** Built-in reader for a USB/wireless-dongle scanner (`scanner_device`, `scanner_grab`),
+  including serial mode (`serial:auto`, `uart` access). Same code twice within 2 s is ignored.
+- Webhooks and printing now happen only after a change is saved (no events for rolled-back work).
+- Projector shows the live timer; desk page edits estimates and lists recent timers.
+
 ## 0.3.2
 - Card is an exact half fold: the strip (title, stack, tasks, due, QR + code, steps) fills the top half; the fold line sits at exactly half the card height; only notes print below the fold.
 - Removed the old back-panel heading from the card.

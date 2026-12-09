@@ -2,6 +2,18 @@
 
 A scan-only kitchen-island task loop for one person who chooses their own next task.
 
+## The loop (0.4.0)
+1. Scan a **card**: its next step's slip prints, with the step's time estimate (`~20 MIN`).
+2. Scan the **slip**: its timer starts (HTC Desk shows it; lamps go green, then yellow).
+3. Scan the slip again, tap Done, or let the timer run out: rate it on the desk.
+   **Green** = done, this card's next slip prints. **Yellow** = done. **Red** = +5/+10/+15 min or put it back.
+4. Scanning the card while its slip is out still puts the step back.
+
+Estimates come from Home Assistant's AI (`estimate_agent`: an AI Task entity, `ai_task`, or an Assist
+conversation agent id), so the model is whatever HA uses. Without it every step gets
+`estimate_default_min`. Fix any estimate on `/desk`, or type `Step ~20` when capturing.
+The scanner can plug into the HA box directly (`scanner_device`, see `tools/scanner/README.md`).
+
 - **Cards** are projects. They print as 4x6 labels on the **Polono PL80E**, over USB to this Pi, using direct TSPL.
 - **Slips** are tasks. They print on the **ESC/POS receipt printer** on the network, at 192.168.1.87:9100.
 - A keyboard-wedge **barcode scanner** is the only input in the kitchen. The projector page and the

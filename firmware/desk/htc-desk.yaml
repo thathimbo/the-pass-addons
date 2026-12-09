@@ -1,0 +1,956 @@
+# HTC Desk — LCDWIKI 4.0" ESP32-32E (E32R40T) + ESPHome + LVGL, portrait 320x480.
+# Built from stoplight.original.yaml (hardware, lamps, button, sound) plus Clocky's
+# faces and palettes (MIT, see docs/CREDITS.md). HTC is the brain; this is its face.
+#
+# Pages (picked automatically from GET {htc_url}/api/desk, polled every 2 s):
+#   focus   - slip out (ready) / timer running / paused: big countdown
+#   rate    - timer ended: Green (done, next step) / Yellow (done) / Red (not done)
+#   red     - +5 / +10 / +15 min or Put it back
+#   ambient - nothing on the go: Clocky faces (Dashboard, Minimal, Flip), 6 palettes
+#   manual  - the old Stoplight timer; used when HTC is unreachable (>15 s)
+# Lamps: green running, yellow last 20%, red pulsing until rated. Off when idle/paused.
+# Top button: short = pause/resume, hold 2 s = cancel the timer (slip stays open).
+#
+# Wiring is unchanged from the Stoplight (see stoplight.original.yaml header).
+
+substitutions:
+  name: htc-desk
+  friendly_name: HTC Desk
+  htc_url: http://192.168.1.92:8787
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  on_boot:
+    priority: -100
+    then:
+      - script.execute: apply_palette
+      - script.execute: route
+      - script.execute: htc_poll
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # First flash only, while the board still runs the Stoplight firmware:
+  # use_address: stoplight.local
+  ap:
+    ssid: "HTC Desk Fallback"
+
+captive_portal:
+
+http_request:
+  timeout: 1500ms
+  verify_ssl: false
+  useragent: htc-desk
+
+api:
+  actions:
+    - action: start_timer          # manual (offline) timer, kept from the Stoplight
+      variables:
+        minutes: float
+        label: string
+      then:
+        - number.set: { id: timer_minutes, value: !lambda 'return minutes;' }
+        - text.set: { id: task_name, value: !lambda 'return label;' }
+        - script.execute: do_clear
+        - script.execute: do_start
+    - action: play_rtttl
+      variables:
+        song: string
+      then:
+        - rtttl.play: { rtttl: !lambda 'return song;' }
+
+time:
+  - platform: homeassistant
+    id: ha_time
+
+# ---------------------------------------------------------------- state
+globals:
+  # from HTC
+  - { id: htc_rev, type: int, initial_value: '-1' }
+  - { id: htc_phase, type: std::string, initial_value: '"idle"' }
+  - { id: htc_task, type: std::string, initial_value: '""' }
+  - { id: htc_first, type: std::string, initial_value: '""' }
+  - { id: htc_callsign, type: std::string, initial_value: '""' }
+  - { id: htc_step, type: int, initial_value: '0' }
+  - { id: htc_steps, type: int, initial_value: '0' }
+  - { id: htc_est, type: int, initial_value: '0' }
+  - { id: htc_total, type: int, initial_value: '0' }
+  - { id: htc_left, type: int, initial_value: '0' }
+  - { id: htc_reason, type: std::string, initial_value: '""' }
+  - { id: htc_due, type: std::string, initial_value: '""' }
+  - { id: htc_due_label, type: std::string, initial_value: '""' }
+  - { id: htc_last_ok, type: uint32_t, initial_value: '0' }
+  - { id: htc_last_try, type: uint32_t, initial_value: '0' }
+  - { id: htc_online, type: bool, initial_value: 'false' }
+  - { id: red_row, type: bool, initial_value: 'false' }
+  - { id: manual_hold, type: bool, initial_value: 'false' }
+  - { id: pulse, type: bool, initial_value: 'false' }
+  # manual timer (Stoplight)
+  - { id: total_s, type: int, initial_value: '0' }
+  - { id: remaining_s, type: int, initial_value: '0' }
+  - { id: running, type: bool, initial_value: 'false' }
+  - { id: done, type: bool, initial_value: 'false' }
+
+# ---------------------------------------------------------------- HA entities
+select:
+  - platform: template
+    id: face
+    name: Face
+    options: [Dashboard, Minimal, Flip]
+    initial_option: Dashboard
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: apply_palette
+  - platform: template
+    id: palette
+    name: Palette
+    options: [Graphite, Nord, Dracula, Paper, Contrast, Ember]
+    initial_option: Graphite
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: apply_palette
+
+switch:
+  - platform: template
+    id: lamps_enabled
+    name: Lamps
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: gpio
+    id: audio_amp
+    name: Speaker Amp
+    pin: { number: GPIO4, inverted: true }
+    restore_mode: ALWAYS_ON
+
+number:
+  - platform: template
+    id: timer_minutes
+    name: Manual Timer Minutes
+    min_value: 1
+    max_value: 180
+    step: 1
+    initial_value: 25
+    optimistic: true
+    restore_value: true
+    mode: box
+
+text:
+  - platform: template
+    id: task_name
+    name: Manual Timer Name
+    mode: text
+    max_length: 40
+    optimistic: true
+    restore_value: true
+    initial_value: "Focus"
+
+sensor:
+  - platform: template
+    name: Seconds Remaining
+    unit_of_measurement: s
+    update_interval: 5s
+    lambda: 'return id(htc_online) ? id(htc_left) : id(remaining_s);'
+  - platform: adc
+    name: Battery Voltage
+    pin: GPIO34
+    attenuation: 12db
+    update_interval: 60s
+    filters:
+      - multiply: 2.0  # [PLACEHOLDER] divider ratio unconfirmed; compare with a multimeter
+
+text_sensor:
+  - platform: template
+    name: HTC Phase
+    update_interval: 5s
+    lambda: 'return id(htc_online) ? id(htc_phase) : std::string("offline");'
+
+binary_sensor:
+  - platform: template
+    name: HTC Reachable
+    lambda: 'return id(htc_online);'
+  - platform: gpio
+    id: top_button
+    name: Top Button
+    pin:
+      number: GPIO18
+      mode: { input: true, pullup: true }
+      inverted: true
+    filters: [delayed_on: 20ms, delayed_off: 20ms]
+    on_click:
+      - min_length: 20ms
+        max_length: 800ms
+        then:
+          - if:
+              condition:
+                lambda: 'return id(htc_online) && (id(htc_phase) == "running" || id(htc_phase) == "paused");'
+              then:
+                - script.execute: { id: htc_post, path: "/api/focus", payload: '{"action":"toggle"}' }
+              else:
+                - if:
+                    condition:
+                      lambda: 'return !id(htc_online) || id(manual_hold);'
+                    then:
+                      - if:
+                          condition:
+                            lambda: 'return id(running);'
+                          then: [script.execute: do_stop]
+                          else: [script.execute: do_start]
+      - min_length: 2s
+        max_length: 10s
+        then:
+          - if:
+              condition:
+                lambda: 'return id(htc_online) && (id(htc_phase) == "running" || id(htc_phase) == "paused");'
+              then:
+                - script.execute: { id: htc_post, path: "/api/focus", payload: '{"action":"cancel"}' }
+              else:
+                - script.execute: do_clear
+
+# ---------------------------------------------------------------- outputs
+output:
+  - { platform: gpio, id: out_red, pin: GPIO25 }
+  - { platform: gpio, id: out_yellow, pin: GPIO32 }
+  - { platform: gpio, id: out_green, pin: GPIO21 }
+  - { platform: ledc, id: backlight_pwm, pin: GPIO27 }
+  - { platform: ledc, id: speaker_out, pin: GPIO26 }
+
+light:
+  - platform: monochromatic
+    id: backlight
+    name: Screen Backlight
+    output: backlight_pwm
+    restore_mode: ALWAYS_ON
+
+rtttl:
+  id: buzzer
+  output: speaker_out
+  gain: 60%
+
+# ---------------------------------------------------------------- HTC client
+script:
+  - id: htc_poll
+    mode: single
+    then:
+      - lambda: 'id(htc_last_try) = millis();'
+      - http_request.get:
+          url: ${htc_url}/api/desk
+          capture_response: true
+          max_response_buffer_size: 2kB
+          on_response:
+            then:
+              - lambda: |-
+                  if (response->status_code != 200) return;
+                  std::string old_phase = id(htc_phase);
+                  bool ok = json::parse_json(body, [](JsonObject r) -> bool {
+                    id(htc_rev) = r["rev"] | -1;
+                    id(htc_phase) = r["phase"].as<std::string>();
+                    id(htc_task) = r["task"].as<std::string>();
+                    id(htc_first) = r["first_step"].as<std::string>();
+                    id(htc_callsign) = r["callsign"].as<std::string>();
+                    id(htc_step) = r["step"] | 0;
+                    id(htc_steps) = r["steps"] | 0;
+                    id(htc_est) = r["estimate_min"] | 0;
+                    id(htc_total) = r["total_s"] | 0;
+                    id(htc_left) = r["remaining_s"] | 0;
+                    id(htc_reason) = r["end_reason"].as<std::string>();
+                    id(htc_due) = r["next_due"].as<std::string>();
+                    id(htc_due_label) = r["next_due_label"].as<std::string>();
+                    return true;
+                  });
+                  if (!ok) return;
+                  id(htc_last_ok) = millis();
+                  id(htc_online) = true;
+                  if (id(htc_phase) != "rate") id(red_row) = false;
+                  if (id(htc_phase) != old_phase) {
+                    if (id(htc_phase) == "rate" && id(htc_reason) == "timeout")
+                      id(buzzer).play("done:d=8,o=6,b=180:c,e,g,c7");
+                    else if (id(htc_phase) == "running" && old_phase == "ready")
+                      id(buzzer).play("go:d=16,o=6,b=200:g");
+                    if (id(htc_phase) != "idle") id(manual_hold) = false;
+                  }
+              - script.execute: refresh_ui
+              - script.execute: route
+
+  - id: htc_post
+    mode: queued
+    parameters:
+      path: string
+      payload: string
+    then:
+      - http_request.post:
+          url: !lambda 'return std::string("${htc_url}") + path;'
+          request_headers:
+            Content-Type: application/json
+            X-Pass-Token: !secret htc_token
+          body: !lambda 'return payload;'
+          on_response:
+            then:
+              - if:
+                  condition:
+                    lambda: 'return response->status_code >= 400;'
+                  then:
+                    - rtttl.play: 'err:d=16,o=5,b=200:c,p,c'
+              - script.execute: htc_poll
+          on_error:
+            then:
+              - rtttl.play: 'err:d=16,o=5,b=200:c,p,c'
+
+  # Which page belongs on screen. HTC wins whenever a slip/timer is out.
+  - id: route
+    then:
+      - lambda: |-
+          enum { FOCUS, RATE, RED, AMBIENT, MANUAL, KB };
+          const std::string &ph = id(htc_phase);
+          size_t cur = id(lvgl_comp).get_current_page();
+          size_t want;
+          if (id(htc_online) && (ph == "ready" || ph == "running" || ph == "paused")) want = FOCUS;
+          else if (id(htc_online) && ph == "rate") want = id(red_row) ? RED : RATE;
+          else if (id(manual_hold) || id(running) || id(done) || !id(htc_online)) want = (cur == KB) ? KB : MANUAL;
+          else want = AMBIENT;
+          if (cur != want) id(lvgl_comp).show_page(want, LV_SCREEN_LOAD_ANIM_NONE, 0);
+          if (id(htc_online)) lv_obj_add_flag(id(offline_badge), LV_OBJ_FLAG_HIDDEN);
+          else lv_obj_remove_flag(id(offline_badge), LV_OBJ_FLAG_HIDDEN);
+
+  # ------------------------------------------------------------ manual timer (Stoplight)
+  - id: do_start
+    then:
+      - lambda: |-
+          if (id(remaining_s) <= 0) {
+            id(total_s) = (int) id(timer_minutes).state * 60;
+            id(remaining_s) = id(total_s);
+          }
+          id(done) = false;
+          id(running) = true;
+          id(manual_hold) = true;
+      - script.execute: refresh_ui
+  - id: do_stop
+    then:
+      - lambda: 'id(running) = false;'
+      - script.execute: refresh_ui
+  - id: do_clear
+    then:
+      - lambda: |-
+          id(running) = false; id(done) = false; id(remaining_s) = 0; id(total_s) = 0;
+      - script.execute: refresh_ui
+
+  # ------------------------------------------------------------ lamps
+  - id: update_lamps
+    then:
+      - lambda: |-
+          bool r = false, y = false, g = false;
+          const std::string &ph = id(htc_phase);
+          if (id(htc_online) && ph != "idle") {
+            if (ph == "running") {
+              if (id(htc_total) > 0 && id(htc_left) <= id(htc_total) / 5) y = true; else g = true;
+            } else if (ph == "rate") {
+              r = id(pulse);
+            }
+          } else if (id(running)) {
+            if (id(remaining_s) <= id(total_s) / 5) y = true; else g = true;
+          } else if (id(done)) {
+            r = true;
+          }
+          if (!id(lamps_enabled).state) r = y = g = false;
+          id(out_red).set_state(r);
+          id(out_yellow).set_state(y);
+          id(out_green).set_state(g);
+
+  # ------------------------------------------------------------ text on screen
+  - id: refresh_ui
+    then:
+      - lambda: |-
+          auto set = [](lv_obj_t *o, const std::string &s) {
+            if (strcmp(lv_label_get_text(o), s.c_str()) != 0) lv_label_set_text(o, s.c_str());
+          };
+          auto mmss = [](int s) {
+            if (s < 0) s = 0;
+            char b[16];
+            if (s >= 3600) snprintf(b, sizeof b, "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60);
+            else snprintf(b, sizeof b, "%d:%02d", s / 60, s % 60);
+            return std::string(b);
+          };
+          const std::string &ph = id(htc_phase);
+          char b[64];
+          // focus page
+          set(id(f_head), id(htc_callsign));
+          snprintf(b, sizeof b, id(htc_steps) > 1 ? "STEP %d/%d" : "", id(htc_step), id(htc_steps));
+          set(id(f_step), b);
+          set(id(f_task), id(htc_task));
+          set(id(f_time), mmss(ph == "ready" ? id(htc_est) * 60 : id(htc_left)));
+          set(id(f_state), ph == "ready" ? "SCAN THE SLIP TO START" : ph == "paused" ? "PAUSED" : "FOCUS");
+          set(id(f_first), id(htc_first).empty() ? std::string("") : "Smallest bit: " + id(htc_first));
+          set(id(f_pause_lbl), ph == "paused" ? "Resume" : "Pause");
+          int pct = id(htc_total) > 0 ? 100 - (id(htc_left) * 100 / id(htc_total)) : 0;
+          lv_bar_set_value(id(f_bar), ph == "ready" ? 0 : pct, LV_ANIM_OFF);
+          if (ph == "ready") lv_obj_add_flag(id(f_buttons), LV_OBJ_FLAG_HIDDEN);
+          else lv_obj_remove_flag(id(f_buttons), LV_OBJ_FLAG_HIDDEN);
+          // rate pages
+          set(id(r_task), id(htc_task));
+          set(id(r_reason), id(htc_reason) == "early" ? "Finished early" : "Time's up");
+          set(id(r_green_lbl), id(htc_step) >= id(htc_steps) ? "Done - last step" : "Done - next step");
+          set(id(x_task), id(htc_task));
+          // manual page
+          set(id(m_name), id(task_name).state);
+          set(id(m_time), mmss((!id(running) && id(remaining_s) <= 0 && !id(done))
+                                 ? (int) id(timer_minutes).state * 60 : id(remaining_s)));
+          set(id(m_state), id(running) ? "RUNNING" : id(done) ? "DONE" : id(remaining_s) > 0 ? "PAUSED" : "READY");
+          // ambient faces
+          auto t = id(ha_time).now();
+          if (t.is_valid()) {
+            int h12 = t.hour % 12 == 0 ? 12 : t.hour % 12;
+            snprintf(b, sizeof b, "%d:%02d", h12, t.minute);
+            set(id(d_time), b);
+            set(id(n_time), b);
+            snprintf(b, sizeof b, "%02d", h12); set(id(p_hour), b);
+            snprintf(b, sizeof b, "%02d", t.minute); set(id(p_min), b);
+            set(id(d_day), t.strftime("%A"));
+            set(id(d_ampm), t.hour < 12 ? "AM" : "PM");
+            set(id(d_date), t.strftime("%B %-d, %Y"));
+            set(id(n_date), t.strftime("%A, %B %-d"));
+            set(id(p_date), t.strftime("%a %b %-d"));
+            snprintf(b, sizeof b, "%s  %02d sec", t.hour < 12 ? "AM" : "PM", t.second);
+            set(id(p_sec), b);
+            lv_bar_set_value(id(d_bar), (t.hour * 60 + t.minute) * 100 / 1440, LV_ANIM_OFF);
+          }
+          set(id(d_hz_t), id(htc_due).empty() ? std::string("Nothing due. Make room for a good thing.") : id(htc_due));
+          set(id(d_hz_v), id(htc_due_label));
+          set(id(d_status), id(htc_online) ? "Nothing on the go. Any card picks up." : "HTC offline");
+
+  # Clocky faces and palettes: [bg, panel, panelAlt, accent, text, muted]
+  - id: apply_palette
+    then:
+      - lambda: |-
+          static const uint32_t P[6][6] = {
+            {0x242824, 0x30352F, 0x41473E, 0xEDAA7F, 0xF5F4E9, 0x9EA69B},  // Graphite
+            {0x2E3440, 0x3B4252, 0x4C566A, 0x88C0D0, 0xECEFF4, 0xAEB9CC},  // Nord
+            {0x282A36, 0x353746, 0x44475A, 0xBD93F9, 0xF8F8F2, 0xB1ACCB},  // Dracula
+            {0xF4F0E3, 0xE6E1D2, 0xD5D2C5, 0x376B74, 0x34494B, 0x647C7B},  // Paper
+            {0x000000, 0x181818, 0x242424, 0xFFFF00, 0xFFFFFF, 0xCCCCCC},  // Contrast
+            {0x30231E, 0x413129, 0x594539, 0xE9A56B, 0xF8E9D9, 0xBDA692},  // Ember
+          };
+          auto pi = id(palette).active_index();
+          const uint32_t *c = P[pi.has_value() ? *pi : 0];
+          auto bg = [](lv_obj_t *o, uint32_t v) { lv_obj_set_style_bg_color(o, lv_color_hex(v), LV_PART_MAIN); };
+          auto fg = [](lv_obj_t *o, uint32_t v) { lv_obj_set_style_text_color(o, lv_color_hex(v), LV_PART_MAIN); };
+          bg(id(amb_root), c[0]);
+          for (auto o : {id(d_panel), id(p_hpanel), id(p_mpanel)}) bg(o, c[1]);
+          for (auto o : {id(p_hline), id(p_mline)}) bg(o, c[2]);
+          bg(id(d_bar), c[2]);
+          lv_obj_set_style_bg_color(id(d_bar), lv_color_hex(c[3]), LV_PART_INDICATOR);
+          for (auto o : {id(d_day), id(d_hz_v), id(p_sec), id(a_brand)}) fg(o, c[3]);
+          for (auto o : {id(d_time), id(n_time), id(p_hour), id(p_min), id(d_hz_t)}) fg(o, c[4]);
+          for (auto o : {id(a_caption), id(a_hint), id(d_ampm), id(d_date), id(d_hz_k), id(d_status),
+                         id(n_date), id(p_date)}) fg(o, c[5]);
+          auto fi = id(face).active_index();
+          int f = fi.has_value() ? *fi : 0;
+          lv_obj_t *faces[3] = {id(face_dash), id(face_min), id(face_flip)};
+          static const char *caps[3] = {"IN GOOD TIME", "LESS, BUT BETTER", "MECHANICAL FLIP"};
+          for (int i = 0; i < 3; i++) {
+            if (i == f) lv_obj_remove_flag(faces[i], LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_add_flag(faces[i], LV_OBJ_FLAG_HIDDEN);
+          }
+          lv_label_set_text(id(a_caption), caps[f]);
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          id(pulse) = !id(pulse);
+          if (id(htc_online) && id(htc_phase) == "running" && id(htc_left) > 0) id(htc_left) -= 1;
+          if (id(htc_online) && millis() - id(htc_last_ok) > 15000) id(htc_online) = false;
+      - if:
+          condition:
+            lambda: 'return id(running);'
+          then:
+            - lambda: 'id(remaining_s) -= 1;'
+            - if:
+                condition:
+                  lambda: 'return id(remaining_s) <= 0;'
+                then:
+                  - lambda: 'id(running) = false; id(done) = true; id(remaining_s) = 0;'
+                  - rtttl.play: 'done:d=8,o=6,b=180:c,e,g,c7'
+                  - homeassistant.event:
+                      event: esphome.htc_desk_done
+      - if:
+          condition:
+            lambda: 'return millis() - id(htc_last_try) >= (id(htc_online) ? 1900u : 10000u);'
+          then:
+            - script.execute: htc_poll
+      - script.execute: update_lamps
+      - script.execute: refresh_ui
+      - script.execute: route
+
+# ---------------------------------------------------------------- screen + touch
+spi:
+  - id: tft_spi
+    clk_pin: GPIO14
+    mosi_pin: GPIO13
+    miso_pin: GPIO12
+
+display:
+  - platform: ili9xxx
+    id: tft
+    model: ST7796
+    spi_id: tft_spi
+    cs_pin: GPIO15
+    dc_pin: GPIO2
+    invert_colors: false
+    auto_clear_enabled: false
+    update_interval: never
+
+touchscreen:
+  - platform: xpt2046
+    id: touch
+    spi_id: tft_spi
+    cs_pin: GPIO33
+    interrupt_pin: GPIO36
+    # [PLACEHOLDER] copy the calibration/mirror values that worked on the Stoplight
+    transform:
+      mirror_x: false
+      mirror_y: false
+    calibration:
+      x_min: 280
+      x_max: 3860
+      y_min: 340
+      y_max: 3860
+
+font:
+  - file: "gfonts://Roboto Mono"
+    id: big
+    size: 84
+    bpp: 4
+    glyphs: "0123456789:-"
+  - file: "gfonts://Roboto Mono"
+    id: flip
+    size: 130
+    bpp: 2
+    glyphs: "0123456789"
+
+lvgl:
+  id: lvgl_comp
+  displays: tft
+  touchscreens: touch
+  buffer_size: 25%
+  rotation: 0
+  on_idle:
+    timeout: 2min
+    then:
+      - lambda: 'if (!id(running)) id(manual_hold) = false;'
+      - script.execute: route
+  top_layer:
+    widgets:
+      - label:
+          id: offline_badge
+          hidden: true
+          align: TOP_RIGHT
+          x: -6
+          y: 4
+          text: "HTC OFFLINE"
+          text_font: montserrat_14
+          text_color: 0xFF6B6B
+  pages:
+    # 0 ----- focus
+    - id: focus_page
+      bg_color: 0x0B0B0C
+      widgets:
+        - label: { id: f_head, x: 12, y: 12, text: "", text_font: montserrat_20, text_color: 0xFFC53D, width: 200, long_mode: DOT }
+        - label: { id: f_step, align: TOP_RIGHT, x: -12, y: 14, text: "", text_font: montserrat_16, text_color: 0x9A968E }
+        - label:
+            id: f_task
+            x: 12
+            y: 48
+            width: 296
+            height: 72
+            long_mode: DOT
+            text: ""
+            text_font: montserrat_28
+            text_color: 0xF4F1EA
+        - label: { id: f_time, align: TOP_MID, y: 128, text: "0:00", text_font: big, text_color: 0xF4F1EA }
+        - label: { id: f_state, align: TOP_MID, y: 228, text: "", text_font: montserrat_18, text_color: 0x9A968E }
+        - bar:
+            id: f_bar
+            align: TOP_MID
+            y: 262
+            width: 296
+            height: 10
+            min_value: 0
+            max_value: 100
+            bg_color: 0x26262A
+            indicator: { bg_color: 0x7EE0A1 }
+        - label:
+            id: f_first
+            x: 12
+            y: 290
+            width: 296
+            height: 64
+            long_mode: DOT
+            text: ""
+            text_font: montserrat_18
+            text_color: 0x9A968E
+        - obj:
+            id: f_buttons
+            x: 0
+            y: 380
+            width: 320
+            height: 100
+            bg_opa: TRANSP
+            border_width: 0
+            pad_all: 0
+            widgets:
+              - button:
+                  x: 8
+                  y: 4
+                  width: 96
+                  height: 84
+                  bg_color: 0xC9A227
+                  on_click:
+                    - script.execute: { id: htc_post, path: "/api/focus", payload: '{"action":"toggle"}' }
+                  widgets:
+                    - label: { id: f_pause_lbl, align: CENTER, text: "Pause", text_font: montserrat_20 }
+              - button:
+                  x: 112
+                  y: 4
+                  width: 96
+                  height: 84
+                  bg_color: 0x333333
+                  on_click:
+                    - script.execute: { id: htc_post, path: "/api/focus", payload: '{"action":"extend","minutes":5}' }
+                  widgets:
+                    - label: { align: CENTER, text: "+5 min", text_font: montserrat_20 }
+              - button:
+                  x: 216
+                  y: 4
+                  width: 96
+                  height: 84
+                  bg_color: 0x1E8E3E
+                  on_click:
+                    - script.execute: { id: htc_post, path: "/api/focus", payload: '{"action":"finish"}' }
+                  widgets:
+                    - label: { align: CENTER, text: "Done", text_font: montserrat_20 }
+
+    # 1 ----- rate
+    - id: rate_page
+      bg_color: 0x0B0B0C
+      widgets:
+        - label: { align: TOP_MID, y: 12, text: "How did it go?", text_font: montserrat_28, text_color: 0xF4F1EA }
+        - label: { id: r_task, align: TOP_MID, y: 54, width: 300, long_mode: DOT, text_align: CENTER, text: "", text_font: montserrat_20, text_color: 0x9A968E }
+        - label: { id: r_reason, align: TOP_MID, y: 86, text: "", text_font: montserrat_16, text_color: 0xFF6B6B }
+        - button:
+            x: 8
+            y: 120
+            width: 304
+            height: 110
+            bg_color: 0x1E8E3E
+            on_click:
+              - script.execute: { id: htc_post, path: "/api/focus/rate", payload: '{"rating":"green"}' }
+            widgets:
+              - label: { id: r_green_lbl, align: CENTER, text: "Done - next step", text_font: montserrat_24 }
+        - button:
+            x: 8
+            y: 240
+            width: 304
+            height: 110
+            bg_color: 0xC9A227
+            on_click:
+              - script.execute: { id: htc_post, path: "/api/focus/rate", payload: '{"rating":"yellow"}' }
+            widgets:
+              - label: { align: CENTER, text: "Done - back to board", text_font: montserrat_24 }
+        - button:
+            x: 8
+            y: 360
+            width: 304
+            height: 110
+            bg_color: 0xB3261E
+            on_click:
+              - lambda: 'id(red_row) = true;'
+              - script.execute: route
+            widgets:
+              - label: { align: CENTER, text: "Not done yet", text_font: montserrat_24 }
+
+    # 2 ----- red: more time or put it back
+    - id: red_page
+      bg_color: 0x0B0B0C
+      widgets:
+        - label: { align: TOP_MID, y: 12, text: "Not done. Now what?", text_font: montserrat_24, text_color: 0xF4F1EA }
+        - label: { id: x_task, align: TOP_MID, y: 50, width: 300, long_mode: DOT, text_align: CENTER, text: "", text_font: montserrat_20, text_color: 0x9A968E }
+        - button:
+            x: 8
+            y: 100
+            width: 96
+            height: 120
+            bg_color: 0x7A1C16
+            on_click:
+              - script.execute: { id: htc_post, path: "/api/focus/rate", payload: '{"rating":"red","extend_min":5}' }
+            widgets: [label: { align: CENTER, text: "+5", text_font: montserrat_28 }]
+        - button:
+            x: 112
+            y: 100
+            width: 96
+            height: 120
+            bg_color: 0x7A1C16
+            on_click:
+              - script.execute: { id: htc_post, path: "/api/focus/rate", payload: '{"rating":"red","extend_min":10}' }
+            widgets: [label: { align: CENTER, text: "+10", text_font: montserrat_28 }]
+        - button:
+            x: 216
+            y: 100
+            width: 96
+            height: 120
+            bg_color: 0x7A1C16
+            on_click:
+              - script.execute: { id: htc_post, path: "/api/focus/rate", payload: '{"rating":"red","extend_min":15}' }
+            widgets: [label: { align: CENTER, text: "+15", text_font: montserrat_28 }]
+        - button:
+            x: 8
+            y: 240
+            width: 304
+            height: 110
+            bg_color: 0x444444
+            on_click:
+              - script.execute: { id: htc_post, path: "/api/focus/rate", payload: '{"rating":"red","put_back":true}' }
+            widgets: [label: { align: CENTER, text: "Put it back", text_font: montserrat_24 }]
+        - button:
+            x: 8
+            y: 370
+            width: 304
+            height: 90
+            bg_color: 0x222222
+            on_click:
+              - lambda: 'id(red_row) = false;'
+              - script.execute: route
+            widgets: [label: { align: CENTER, text: "Back", text_font: montserrat_24 }]
+
+    # 3 ----- ambient (Clocky faces); tap = next face
+    - id: ambient_page
+      widgets:
+        - obj:
+            id: amb_root
+            x: 0
+            y: 0
+            width: 320
+            height: 480
+            radius: 0
+            border_width: 0
+            pad_all: 0
+            on_click:
+              - select.next: { id: face, cycle: true }
+            widgets:
+              - label: { id: a_brand, x: 14, y: 12, text: "htc.", text_font: montserrat_16 }
+              - label: { id: a_caption, align: TOP_RIGHT, x: -14, y: 30, text: "", text_font: montserrat_12 }
+              - label: { id: a_hint, align: BOTTOM_LEFT, x: 14, y: -14, text: "tap: next face", text_font: montserrat_12 }
+              - button:
+                  align: BOTTOM_RIGHT
+                  x: -8
+                  y: -6
+                  width: 90
+                  height: 36
+                  bg_color: 0x333333
+                  on_click:
+                    - lambda: 'id(manual_hold) = true;'
+                    - script.execute: route
+                  widgets: [label: { align: CENTER, text: "Timer", text_font: montserrat_16 }]
+              # Dashboard
+              - obj:
+                  id: face_dash
+                  x: 0
+                  y: 50
+                  width: 320
+                  height: 380
+                  bg_opa: TRANSP
+                  border_width: 0
+                  pad_all: 0
+                  clickable: false
+                  widgets:
+                    - label: { id: d_day, align: TOP_MID, y: 6, text: "", text_font: montserrat_20 }
+                    - label: { id: d_time, align: TOP_MID, y: 36, text: "--:--", text_font: big }
+                    - label: { id: d_ampm, align: TOP_MID, y: 128, text: "", text_font: montserrat_18 }
+                    - label: { id: d_date, align: TOP_MID, y: 156, text: "", text_font: montserrat_18 }
+                    - bar: { id: d_bar, align: TOP_MID, y: 192, width: 288, height: 4, min_value: 0, max_value: 100 }
+                    - obj:
+                        id: d_panel
+                        align: TOP_MID
+                        y: 212
+                        width: 288
+                        height: 104
+                        radius: 10
+                        border_width: 0
+                        clickable: false
+                        widgets:
+                          - label: { id: d_hz_k, x: 0, y: 0, text: "ON THE HORIZON", text_font: montserrat_12 }
+                          - label: { id: d_hz_t, x: 0, y: 22, width: 256, long_mode: DOT, text: "", text_font: montserrat_20 }
+                          - label: { id: d_hz_v, x: 0, y: 52, text: "", text_font: montserrat_18 }
+                    - label: { id: d_status, align: TOP_MID, y: 330, width: 300, long_mode: DOT, text_align: CENTER, text: "", text_font: montserrat_14 }
+              # Minimal
+              - obj:
+                  id: face_min
+                  x: 0
+                  y: 50
+                  width: 320
+                  height: 380
+                  bg_opa: TRANSP
+                  border_width: 0
+                  pad_all: 0
+                  clickable: false
+                  widgets:
+                    - label: { id: n_time, align: CENTER, y: -30, text: "--:--", text_font: big }
+                    - label: { id: n_date, align: CENTER, y: 50, text: "", text_font: montserrat_20 }
+              # Flip
+              - obj:
+                  id: face_flip
+                  x: 0
+                  y: 50
+                  width: 320
+                  height: 380
+                  bg_opa: TRANSP
+                  border_width: 0
+                  pad_all: 0
+                  clickable: false
+                  widgets:
+                    - obj:
+                        id: p_hpanel
+                        align: TOP_MID
+                        y: 0
+                        width: 280
+                        height: 160
+                        radius: 12
+                        border_width: 0
+                        pad_all: 0
+                        clickable: false
+                        widgets:
+                          - label: { id: p_hour, align: CENTER, text: "--", text_font: flip }
+                          - obj: { id: p_hline, align: CENTER, width: 260, height: 2, radius: 0, border_width: 0, clickable: false }
+                    - obj:
+                        id: p_mpanel
+                        align: TOP_MID
+                        y: 172
+                        width: 280
+                        height: 160
+                        radius: 12
+                        border_width: 0
+                        pad_all: 0
+                        clickable: false
+                        widgets:
+                          - label: { id: p_min, align: CENTER, text: "--", text_font: flip }
+                          - obj: { id: p_mline, align: CENTER, width: 260, height: 2, radius: 0, border_width: 0, clickable: false }
+                    - label: { id: p_date, x: 20, y: 344, text: "", text_font: montserrat_16 }
+                    - label: { id: p_sec, align: TOP_RIGHT, x: -20, y: 344, text: "", text_font: montserrat_16 }
+
+    # 4 ----- manual timer (Stoplight) — the fallback when HTC is unreachable
+    - id: manual_page
+      bg_color: 0x000000
+      widgets:
+        - button:
+            x: 10
+            y: 22
+            width: 300
+            height: 50
+            bg_opa: TRANSP
+            border_width: 0
+            shadow_width: 0
+            on_click:
+              - lvgl.textarea.update: { id: name_ta, text: !lambda 'return id(task_name).state;' }
+              - lvgl.page.show: kb_page
+            widgets:
+              - label: { id: m_name, align: CENTER, width: 290, long_mode: DOT, text_align: CENTER, text: "Focus", text_font: montserrat_28, text_color: 0xFFFFFF }
+        - label: { id: m_time, align: TOP_MID, y: 80, text: "25:00", text_font: big, text_color: 0xFFFFFF }
+        - label: { id: m_state, align: TOP_MID, y: 185, text: "READY", text_font: montserrat_20, text_color: 0xA0A0A0 }
+        - button:
+            x: 8
+            y: 235
+            width: 70
+            height: 60
+            on_click: [number.decrement: timer_minutes, number.decrement: timer_minutes, number.decrement: timer_minutes, number.decrement: timer_minutes, number.decrement: timer_minutes]
+            widgets: [label: { align: CENTER, text: "-5", text_font: montserrat_24 }]
+        - button:
+            x: 86
+            y: 235
+            width: 70
+            height: 60
+            on_click: [number.decrement: timer_minutes]
+            widgets: [label: { align: CENTER, text: "-1", text_font: montserrat_24 }]
+        - button:
+            x: 164
+            y: 235
+            width: 70
+            height: 60
+            on_click: [number.increment: timer_minutes]
+            widgets: [label: { align: CENTER, text: "+1", text_font: montserrat_24 }]
+        - button:
+            x: 242
+            y: 235
+            width: 70
+            height: 60
+            on_click: [number.increment: timer_minutes, number.increment: timer_minutes, number.increment: timer_minutes, number.increment: timer_minutes, number.increment: timer_minutes]
+            widgets: [label: { align: CENTER, text: "+5", text_font: montserrat_24 }]
+        - button:
+            x: 8
+            y: 310
+            width: 96
+            height: 80
+            bg_color: 0x1E8E3E
+            on_click: [script.execute: do_start]
+            widgets: [label: { align: CENTER, text: "Start", text_font: montserrat_24 }]
+        - button:
+            x: 112
+            y: 310
+            width: 96
+            height: 80
+            bg_color: 0xC9A227
+            on_click: [script.execute: do_stop]
+            widgets: [label: { align: CENTER, text: "Stop", text_font: montserrat_24 }]
+        - button:
+            x: 216
+            y: 310
+            width: 96
+            height: 80
+            bg_color: 0xB3261E
+            on_click: [script.execute: do_clear]
+            widgets: [label: { align: CENTER, text: "Clear", text_font: montserrat_24 }]
+        - button:
+            x: 8
+            y: 405
+            width: 304
+            height: 64
+            bg_color: 0x333333
+            on_click:
+              - lambda: 'if (!id(running)) id(manual_hold) = false;'
+              - script.execute: route
+            widgets: [label: { align: CENTER, text: "Clock", text_font: montserrat_24 }]
+
+    # 5 ----- name entry for the manual timer
+    - id: kb_page
+      bg_color: 0x000000
+      widgets:
+        - textarea:
+            id: name_ta
+            x: 10
+            y: 10
+            width: 300
+            height: 54
+            one_line: true
+            max_length: 40
+            text_font: montserrat_24
+            on_ready:
+              - text.set: { id: task_name, value: !lambda 'return text;' }
+              - lvgl.page.show: manual_page
+        - keyboard:
+            id: kb
+            textarea: name_ta
+            align: BOTTOM_MID
+            width: 320
+            height: 260
+            on_cancel:
+              - lvgl.page.show: manual_page

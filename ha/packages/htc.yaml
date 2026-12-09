@@ -1,0 +1,95 @@
+# HTC (Himbo Task Control) <-> Home Assistant.
+#
+# HTC posts its focus.* events here (register the webhook in HTC once, see docs/DEPLOY.md):
+#   POST /api/webhooks {"url": "http://<ha>:8123/api/webhook/${HA_WEBHOOK_ID_HTC}", "events": "focus.*"}
+# Envelope: {id, event, at, data: {session: {state, remaining_s, ...}, task, project}}
+#
+# Gives:
+#   sensor.htc_focus_phase        running | paused | rate | idle
+#   binary_sensor.htc_focus_active  on while a timer runs, is paused, or waits for its rating
+# and:
+#   - the phone-notification digest is held while focus is active (notification_intake.yaml)
+#   - when a step is rated, the held digest prints (the old pomodoro "break" slip)
+#   - the HTC Desk screen dims while binary_sensor.logan_asleep is on
+
+template:
+  - trigger:
+      - trigger: webhook
+        webhook_id: ${HA_WEBHOOK_ID_HTC}
+        allowed_methods: [POST]
+        local_only: true
+    sensor:
+      - name: HTC focus phase
+        unique_id: htc_focus_phase
+        icon: mdi:timer-outline
+        state: >-
+          {% set e = trigger.json.event %}
+          {% set st = trigger.json.data.session.state if trigger.json.data.session is defined else 'idle' %}
+          {% if e in ['focus.rated', 'focus.cancelled'] and st != 'running' %}idle
+          {% elif st in ['running', 'paused', 'rate'] %}{{ st }}
+          {% else %}idle{% endif %}
+        attributes:
+          task: "{{ trigger.json.data.task.title if trigger.json.data.task is defined else '' }}"
+          project: "{{ trigger.json.data.project.title if trigger.json.data.project is defined else '' }}"
+          remaining_s: "{{ trigger.json.data.session.remaining_s if trigger.json.data.session is defined else 0 }}"
+          last_event: "{{ trigger.json.event }}"
+          rating: "{{ trigger.json.data.rating | default('') }}"
+
+  - binary_sensor:
+      - name: HTC focus active
+        unique_id: htc_focus_active
+        icon: mdi:head-lightbulb
+        state: "{{ states('sensor.htc_focus_phase') in ['running', 'paused', 'rate'] }}"
+
+automation:
+  - id: htc_flush_digest_on_rating
+    alias: HTC - print held notifications when a step is rated
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.htc_focus_active
+        from: "on"
+        to: "off"
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.help_printing_ok
+        state: "on"
+      - condition: template
+        value_template: "{{ (state_attr('sensor.phone_notification_queue', 'queue') or []) | count > 0 }}"
+    actions:
+      - action: script.notif_print_digest
+        response_variable: slip
+        data:
+          items: "{{ state_attr('sensor.phone_notification_queue', 'queue') }}"
+          slip_kind: break
+      - if:
+          - condition: template
+            value_template: "{{ slip is defined and (slip.consumed | default([])) | count > 0 }}"
+        then:
+          - event: notif_queue_flush
+            event_data:
+              keys: "{{ slip.consumed }}"
+
+  - id: htc_desk_night_dim
+    alias: HTC - dim the desk screen at night
+    mode: restart
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.logan_asleep
+    actions:
+      - if:
+          - condition: state
+            entity_id: binary_sensor.logan_asleep
+            state: "on"
+        then:
+          - action: light.turn_on
+            target: { entity_id: light.htc_desk_screen_backlight }
+            data: { brightness_pct: 5 }
+          - action: switch.turn_off
+            target: { entity_id: switch.htc_desk_lamps }
+        else:
+          - action: light.turn_on
+            target: { entity_id: light.htc_desk_screen_backlight }
+            data: { brightness_pct: 100 }
+          - action: switch.turn_on
+            target: { entity_id: switch.htc_desk_lamps }
