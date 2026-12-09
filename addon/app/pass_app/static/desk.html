@@ -15,7 +15,7 @@
 <p class="s">Setup page (not part of the kitchen loop). Capture a project, print its card. Everything here is also in the <a href="docs">API</a>.</p>
 <h2>Capture</h2>
 <form id="cap"><input name="title" placeholder="Project / task title (title alone is fine)" required>
-<textarea name="tasks" rows="3" placeholder="Steps, one per line (optional; leave empty for a one-step project). End a line with ~20 to set its minutes; otherwise HA's AI estimates it."></textarea>
+<textarea name="tasks" rows="3" placeholder="Steps, one per line (optional: leave empty and the AI writes them). End a line with ~20 to set its minutes; otherwise HA's AI estimates it."></textarea>
 <label class="s"><input type="checkbox" name="print" style="width:auto"> print the card now</label><br>
 <button>Add to backlog</button></form>
 <h2>Projects</h2>
@@ -49,7 +49,7 @@ document.getElementById("cap").addEventListener("submit", async e => {
   const step = line => { const m = line.match(/^(.*?)\s*~\s*(\d+)\s*(?:m|min|mins)?\s*$/i);
     return m ? {title: m[1], estimate_min: Number(m[2])} : line; };
   const tasks = f.get("tasks").split("\n").map(s => s.trim()).filter(Boolean).map(step);
-  const body = {title: f.get("title"), tasks: tasks.length ? tasks : [f.get("title")], print_card: !!f.get("print"), source: "desk"};
+  const body = {title: f.get("title"), tasks, print_card: !!f.get("print"), source: "desk"};
   await fetch("api/projects", {method:"POST", headers:H({"Content-Type":"application/json"}), body: JSON.stringify(body)});
   e.target.reset(); load();
 });

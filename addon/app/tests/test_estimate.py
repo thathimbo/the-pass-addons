@@ -276,3 +276,34 @@ def test_failed_scan_leaves_no_trace(client, monkeypatch):
         core.scan(p["code"])
     assert sent == [] and core.events._q.qsize() == 0
     assert h.get(p["id"])["tasks"][0]["status"] == "todo"
+
+
+# ------------------------------------------------------------------ title-only: AI writes the steps
+def test_title_only_project_gets_ai_steps(make_client, ha):
+    def reply(path, body):
+        if body.get("task_name") == "HTC project breakdown":
+            return 200, {"service_response": {"data": {"steps": [
+                {"title": "Pull the tax folder off the shelf", "minutes": 5},
+                {"title": "Log in to the bank and download the 1099", "minutes": 12},
+                {"title": "Open TurboTax and enter the W-2"}]}}}
+        return 200, {"service_response": {"data": {"minutes": 20}}}
+    fake = ha(reply)
+    c = make_client(start_workers=False, estimate_agent="ai_task", ha_url=fake.url, ha_token="tok")
+    h = Helper(c)
+    p = h.project("Do my taxes", [])
+    t = tasks_of(h, p["id"])
+    assert [x["title"] for x in t][0] == "Pull the tax folder off the shelf" and len(t) == 3
+    assert [(x["estimate_min"], x["estimate_source"]) for x in t] == [(5, "given"), (10, "given"), (20, "ai")]
+
+
+def test_breakdown_conversation_json_and_failure_fallback(make_client, ha):
+    fake = ha(conversation_reply('Sure! {"steps":[{"title":"Fill the kettle","minutes":5}]}'))
+    c = make_client(start_workers=False, estimate_agent="conversation.x", ha_url=fake.url, ha_token="t")
+    h = Helper(c)
+    assert [x["title"] for x in tasks_of(h, h.project("Tea", [])["id"])] == ["Fill the kettle"]
+    bad = ha(lambda path, body: (500, {}))
+    c2 = make_client(start_workers=False, estimate_agent="ai_task", ha_url=bad.url, ha_token="t")
+    h2 = Helper(c2)
+    p = h2.project("Fallback", [])
+    assert tasks_of(h2, p["id"]) == []          # card itself becomes the step at scan time
+    assert "breakdown" in c2.get("/api/health").json()["estimates"]["last_error"]

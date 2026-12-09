@@ -7,7 +7,7 @@ Statuses
            in_progress -> todo again when the card is rescanned while its slip is open
   slip:    open -> done | void ; info slips (notices) are status 'info'
 
-Timer (v0.4.0). Every step carries estimate_min (see estimate.py), printed on its slip.
+Timer (v0.4.1). Every step carries estimate_min (see estimate.py), printed on its slip.
   scan the slip          -> timer starts with the estimate        (session: running)
   top button / API       -> pause, resume, +N min, cancel          (paused | running | cancelled)
   timer runs out, or the slip is scanned again (finished early)    -> rating screen (rate)
@@ -229,7 +229,7 @@ class Pass:
         self.events.emit("task.estimated", {**self._task_payload(self.task(tid)), "source": source})
 
     def _backfill_estimates(self):
-        """Steps created before v0.4.0 (or while HA was down) get an estimate in the background."""
+        """Steps created before v0.4.1 (or while HA was down) get an estimate in the background."""
         try:
             rows = self.db.all("SELECT id FROM tasks WHERE estimate_min IS NULL AND status!='done'")
             for r in rows:
@@ -244,6 +244,9 @@ class Pass:
         title = (title or "").strip()
         if not title:
             raise PassError("title is required")
+        if not tasks and not (external_id and self.db.one(
+                "SELECT id FROM projects WHERE source=? AND external_id=?", source, external_id)):
+            tasks = self.estimator.breakdown(title, notes)   # outside the lock: AI can be slow
         with self.lock, self.db.tx():
             if external_id:
                 ex = self.db.one("SELECT id FROM projects WHERE source=? AND external_id=?",

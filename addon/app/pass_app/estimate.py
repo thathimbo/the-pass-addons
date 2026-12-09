@@ -120,6 +120,58 @@ def ask_ha(client: HAClient, agent: str, ctx: dict) -> int | None:
     return clamp_round(first_number(speech))
 
 
+BREAKDOWN_PROMPT = """Break this project into concrete next steps for one person with ADHD/autism.
+Each step: one physical, unambiguous action that starts with a verb, doable in one sitting
+(5-60 minutes), in the order they should be done. 3 to 8 steps. No vague steps like "plan" or "research".
+Give minutes for each step.
+
+Project: {title}
+{notes}"""
+
+
+def parse_steps(data) -> list[dict]:
+    """Normalise an AI breakdown into [{title, estimate_min}] (titles trimmed, max 8)."""
+    if isinstance(data, str):
+        try:
+            data = json.loads(data[data.find("{"):data.rfind("}") + 1] or data[data.find("["):data.rfind("]") + 1])
+        except Exception:
+            lines = [l.strip(" -*0123456789.)\t") for l in data.splitlines()]
+            return [{"title": l[:120]} for l in lines if len(l) > 2][:8]
+    if isinstance(data, dict):
+        data = data.get("steps") or []
+    out = []
+    for st in data or []:
+        if isinstance(st, str):
+            st = {"title": st}
+        if not isinstance(st, dict):
+            continue
+        t = str(st.get("title") or st.get("step") or "").strip()
+        if t:
+            item = {"title": t[:120]}
+            m = clamp_round(st.get("minutes") or st.get("estimate_min"))
+            if m:
+                item["estimate_min"] = m
+            out.append(item)
+    return out[:8]
+
+
+def ask_breakdown(client: HAClient, agent: str, title: str, notes: str = "") -> list[dict]:
+    prompt = BREAKDOWN_PROMPT.format(title=title, notes=("Notes: " + notes[:800]) if notes else "")
+    if agent == "ai_task" or agent.startswith("ai_task."):
+        body = {"task_name": "HTC project breakdown", "instructions": prompt,
+                "structure": {"steps": {"description": "Ordered steps, each an object with title and minutes",
+                                        "required": True, "selector": {"object": {}}}}}
+        if agent.startswith("ai_task."):
+            body["entity_id"] = agent
+        res = client.post("/services/ai_task/generate_data?return_response", body)
+        return parse_steps((res.get("service_response") or res).get("data"))
+    res = client.post("/conversation/process", {
+        "text": prompt + '\nReply with JSON only: {"steps":[{"title":"...","minutes":15}]}',
+        "agent_id": agent, "language": "en"})
+    speech = (((res.get("response") or {}).get("speech") or {}).get("plain") or {}).get("speech", "")
+    return parse_steps(speech)
+
+
 class _Pending:
     __slots__ = ("done", "minutes")
 
@@ -150,6 +202,16 @@ class Estimator:
     @property
     def enabled(self) -> bool:
         return bool(self.agent) and bool(self.client and self.client.configured)
+
+    def breakdown(self, title: str, notes: str = "") -> list[dict]:
+        """Steps for a title-only project, or [] (AI off or failed)."""
+        if not self.enabled:
+            return []
+        try:
+            return ask_breakdown(self.client, self.agent, title, notes)
+        except Exception as e:  # noqa: BLE001
+            self.last_error = f"breakdown: {e}"[:200]
+            return []
 
     def status(self) -> dict:
         return {"agent": self.agent or "off", "enabled": self.enabled, "default_min": self.default,

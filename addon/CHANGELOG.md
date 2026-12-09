@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+- **AI writes the steps.** A project created with only a title (desk page, API, n8n) gets 3-8 concrete
+  steps with minutes from the same `estimate_agent`. AI off or failing: the card itself is the one step.
+
 ## 0.4.0
 - **Time estimates.** Every step gets `estimate_min`, printed on its slip as `~N MIN`. Set it yourself
   (API, desk page, `Step ~20` when capturing), or let Home Assistant's AI estimate it: option
