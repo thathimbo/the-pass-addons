@@ -19,3 +19,4 @@ firmware/**/.piolibdeps/
 
 # macOS
 .DS_Store
+.venv-*/

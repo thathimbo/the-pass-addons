@@ -29,6 +29,7 @@ import re
 import secrets
 import threading
 import time
+import unicodedata
 
 from . import render
 from .db import Database
@@ -60,6 +61,18 @@ def _minutes(v, msg: str = "minutes must be 1-120") -> int:
     return m
 
 
+_ASCII_MAP = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+                            "\u2013": "-", "\u2014": "-", "\u2026": "...", "\u00b7": "-",
+                            "\u00a0": " ", "\u2022": "-"})
+
+
+def _ascii(s: str) -> str:
+    """'Café — “x”' -> 'Cafe - "x"'. Anything left that isn't ASCII becomes '?'."""
+    s = unicodedata.normalize("NFKD", (s or "").translate(_ASCII_MAP))
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    return s.encode("ascii", "replace").decode()
+
+
 def _due_date(due: str) -> dt.date | None:
     """'2026-12-12', '2026-12-12T05:00:00.000Z' (ClickUp) -> local date."""
     s = (due or "").strip()
@@ -75,7 +88,7 @@ def _due_date(due: str) -> dt.date | None:
 
 def callsign(title: str) -> str:
     """Short strip name for the desk screen: first two words, or the first if that's long."""
-    words = (title or "").upper().split() or ["--"]
+    words = re.findall(r"[\w&+']+", (title or "").upper()) or ["--"]
     two = " ".join(words[:2])
     return two if len(two) <= 14 else words[0][:14]
 
@@ -799,7 +812,8 @@ class Pass:
                 log.exception("timer tick failed")
 
     def focus_action(self, action: str, minutes: int | None = None) -> dict:
-        """Desk/top-button controls: pause, resume, toggle, extend (+minutes), cancel."""
+        """Desk/top-button controls: pause, resume, toggle, extend (+minutes), finish
+        (done early, same as scanning the slip again), cancel."""
         action = (action or "").strip().lower()
         with self.lock, self.db.tx():
             s = self._active_session()
@@ -828,10 +842,14 @@ class Pass:
                 self.db.run("UPDATE sessions SET extended_s=extended_s+? WHERE id=?", m * 60, s["id"])
                 self.events.emit("focus.extended", {**self._focus_payload(self._session(s["id"])),
                                                     "minutes": m})
+            elif action == "finish":
+                if s["state"] not in ("running", "paused"):
+                    raise PassError("it's already waiting for a rating", 409)
+                self._end_session(s, "early")
             elif action == "cancel":
                 self._close_session(s, "cancelled", reason="cancel")
             else:
-                raise PassError("action must be pause, resume, toggle, extend or cancel")
+                raise PassError("action must be pause, resume, toggle, extend, finish or cancel")
         return self.desk()
 
     def rate(self, rating: str, extend_min: int | None = None, put_back: bool = False) -> dict:
@@ -995,7 +1013,8 @@ class Pass:
                 out.update(last_scan=last["message"], last_scan_age_s=int(age.total_seconds()))
             except ValueError:
                 pass
-        return out
+        # The desk screen's fonts are ASCII only: fold quotes, dashes and accents.
+        return {k: (_ascii(v) if isinstance(v, str) else v) for k, v in out.items()}
 
     def _next_due(self) -> dict | None:
         rows = self.db.all("SELECT title, due FROM projects WHERE status!='closed' AND due!=''")

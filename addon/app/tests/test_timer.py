@@ -211,3 +211,21 @@ def test_desk_rev_and_next_due(h):
                 "step", "steps", "estimate_min", "total_s", "remaining_s", "elapsed_s", "end_reason",
                 "next_due", "next_due_label", "last_scan", "last_scan_age_s"}
     assert set(d) == expected
+
+
+def test_finish_from_the_desk_screen(h):
+    _, slip, clock = setup(h)
+    assert h.c.post("/api/focus", json={"action": "finish"}).status_code == 409   # not running yet
+    h.scan(slip)
+    clock.advance(60)
+    d = h.c.post("/api/focus", json={"action": "finish"}).json()
+    assert d["phase"] == "rate" and d["end_reason"] == "early"
+    assert h.c.post("/api/focus", json={"action": "finish"}).status_code == 409
+
+
+def test_desk_text_is_ascii(h):
+    p = h.project("Café — “big” job", ["Ünïcode step…"])
+    h.scan(p["code"])
+    d = desk(h)
+    assert d["project"] == 'Cafe - "big" job' and d["task"] == "Unicode step..."
+    assert d["last_scan"].isascii() and d["callsign"] == "CAFE BIG"
