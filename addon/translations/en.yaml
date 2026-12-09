@@ -53,6 +53,12 @@ configuration:
     description: "note = print a gentle heads-up, change nothing (default). allow = start a second slip."
   out_keep:
     name: PNG previews to keep
+  scanner_device:
+    name: Barcode scanner
+    description: "auto = a USB keyboard whose name looks like a scanner (never a plain keyboard). Or usb:VVVV:PPPP (best for a wireless dongle), name:<part of its name>, /dev/input/eventN, or serial:/dev/ttyACM0 for a scanner in virtual-serial mode. off = browser pages only."
+  scanner_grab:
+    name: Grab the scanner exclusively
+    description: Scanner keystrokes go only to HTC, so no page has to be focused. Leave on.
 network:
   8787/tcp: Projector page, scanner, retro form, and API
   9101/tcp: Raw label jobs (CUPS raster / PNG) printed through HTC

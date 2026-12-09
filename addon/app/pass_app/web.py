@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+import logging
 from pathlib import Path
 from typing import Optional, Union
 from urllib.parse import parse_qs
@@ -12,9 +13,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .config import Settings
+from . import __version__
 from .core import Pass, PassError
+from .hidscan import ScannerReader
 
 STATIC = Path(__file__).parent / "static"
+log = logging.getLogger("pass.scanner")
 
 
 class TaskIn(BaseModel):
@@ -106,7 +110,7 @@ class WebhookIn(BaseModel):
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     core = Pass(settings)
-    app = FastAPI(title="HTC (Himbo Task Control)", version="0.3.0",
+    app = FastAPI(title="HTC (Himbo Task Control)", version=__version__,
                   description="Scan-only kitchen-island task loop. Cards = projects, slips = tasks.")
     app.state.core = core
     app.state.settings = settings
@@ -116,6 +120,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.rawprint = RawLabelServer(core.printers, settings.label_raw_port)
         app.state.rawprint.start()
     settings.out_dir.mkdir(parents=True, exist_ok=True)
+    app.state.scanner = None
+    if settings.scanner_device and settings.start_workers:
+        def _hid_scan(code: str):
+            res = core.scan(code)
+            log.info("scanner %r -> %s: %s", code, res.get("action"), res.get("message"))
+            return res
+        app.state.scanner = ScannerReader(_hid_scan, spec=settings.scanner_device,
+                                          do_grab=settings.scanner_grab).start()
     app.mount("/out", StaticFiles(directory=str(settings.out_dir)), name="out")
 
     def auth(request: Request):
@@ -203,8 +215,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/health", tags=["views"])
     def health():
-        return {"ok": True, "receipt": settings.receipt_printer, "label": settings.label_printer,
-                "mid_task": settings.mid_task, "base_url": settings.base_url}
+        sc = app.state.scanner
+        return {"ok": True, "version": __version__, "receipt": settings.receipt_printer,
+                "label": settings.label_printer, "mid_task": settings.mid_task, "base_url": settings.base_url,
+                "scanner": sc.status.as_dict() if sc else {"spec": "off (browser pages only)"}}
 
     # ---------------------------------------------------------- projects / tasks
     @app.get("/api/projects", tags=["projects"])

@@ -22,12 +22,30 @@ ports_description:
   9101/tcp: Raw label jobs (CUPS raster / PNG) printed through HTC's label path
 webui: http://[HOST]:[PORT:8787]/
 watchdog: http://[HOST]:[PORT:8787]/api/health
-# Label printer (Polono PL80E, USB). usblp exposes it as /dev/usb/lp0 on HA OS.
+# Label printer (QIN D450, USB; replaced the Polono PL80E). usblp exposes it as /dev/usb/lp0 on HA OS.
 # Missing paths are ignored by Supervisor and picked up on hot-plug.
 usb: true
 devices:
   - /dev/usb/lp0
   - /dev/usb/lp1
+  # USB barcode scanner (wired or wireless dongle), read directly via evdev and grabbed exclusively.
+  # Event numbers move with plug order, so map a range; the app picks the scanner by name or USB id.
+  - /dev/input/event0
+  - /dev/input/event1
+  - /dev/input/event2
+  - /dev/input/event3
+  - /dev/input/event4
+  - /dev/input/event5
+  - /dev/input/event6
+  - /dev/input/event7
+  - /dev/input/event8
+  - /dev/input/event9
+  - /dev/input/event10
+  - /dev/input/event11
+  - /dev/input/event12
+  - /dev/input/event13
+  - /dev/input/event14
+  - /dev/input/event15
 map:
   - type: share
     read_only: false
@@ -52,6 +70,8 @@ options:
   webhooks: []
   mid_task: note
   out_keep: 3000
+  scanner_device: auto
+  scanner_grab: true
 schema:
   receipt_printer: list(escpos|png)
   receipt_host: str?
@@ -74,3 +94,5 @@ schema:
     - url
   mid_task: list(note|allow)
   out_keep: int(0,)
+  scanner_device: str
+  scanner_grab: bool

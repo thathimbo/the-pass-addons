@@ -22,6 +22,8 @@ import threading
 import time
 import urllib.request
 
+from . import __version__
+
 log = logging.getLogger("pass.events")
 
 EVENT_TYPES = [
@@ -65,7 +67,7 @@ class Events:
     def _deliver(self, hook, eid, body):
         raw = json.dumps(body, default=str).encode()
         headers = {"Content-Type": "application/json", "X-Pass-Event": body["event"],
-                   "User-Agent": "the-pass/0.1"}
+                   "User-Agent": f"htc/{__version__}"}
         if hook["secret"]:
             sig = hmac.new(hook["secret"].encode(), raw, hashlib.sha256).hexdigest()
             headers["X-Pass-Signature"] = "sha256=" + sig

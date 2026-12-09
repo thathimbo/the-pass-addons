@@ -26,6 +26,9 @@ def options_to_env(o: dict) -> dict[str, str]:
         "PASS_LABEL_RAW_PORT": str(o.get("label_raw_port", 9101) or 0),
         "PASS_WEBHOOKS": ",".join(u.strip() for u in (o.get("webhooks") or []) if u and u.strip()),
     }
+    dev = str(o.get("scanner_device", "auto") or "").strip()
+    env["PASS_SCANNER_DEVICE"] = "" if dev.lower() in ("", "off", "none", "browser") else dev
+    env["PASS_SCANNER_GRAB"] = "1" if o.get("scanner_grab", True) else "0"
 
     rmode = o.get("receipt_printer", "escpos")
     if rmode == "escpos" and o.get("receipt_host"):

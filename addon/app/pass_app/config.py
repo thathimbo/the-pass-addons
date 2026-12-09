@@ -35,6 +35,8 @@ class Settings:
     out_keep: int = 0              # keep only the newest N PNGs in out/ (0 = keep all)
     start_workers: bool = True
     label_raw_port: int = 0        # raw TCP label listener (CUPS raster / PNG); 0 = off
+    scanner_device: str = ""       # "" = off | auto | /dev/input/eventN | name:TEXT | usb:VVVV:PPPP | serial:/dev/tty...
+    scanner_grab: bool = True      # EVIOCGRAB: scanner keystrokes go only to HTC
 
     def __post_init__(self):
         self.db_path = Path(self.db_path)
@@ -62,4 +64,6 @@ class Settings:
             label_raw_port=int(e("PASS_LABEL_RAW_PORT", "0") or 0),
             webhooks=[u.strip() for u in e("PASS_WEBHOOKS", "").split(",") if u.strip()],
             out_keep=int(e("PASS_OUT_KEEP", "0") or 0),
+            scanner_device=e("PASS_SCANNER_DEVICE", "").strip(),
+            scanner_grab=e("PASS_SCANNER_GRAB", "1").lower() not in ("0", "false", "no"),
         )
