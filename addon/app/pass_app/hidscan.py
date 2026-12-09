@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
-"""Read a USB keyboard-wedge barcode scanner straight from Linux evdev.
+"""Read a USB barcode scanner (wired, or wireless with a USB dongle) for HTC.
 
-No browser focus needed: the scanner's /dev/input/eventN device is opened and
-grabbed exclusively (EVIOCGRAB), so its keystrokes go only to us, never to a
-console or another app. Key events are decoded (US layout, Shift, keypad) into
-the scanned string, terminated by Enter.
+Two ways to read it, no browser focus needed for either:
 
-Pure standard library (struct/fcntl/os) so it runs unchanged in two places:
+  keyboard mode (the factory default): Linux evdev. The scanner's /dev/input/eventN
+    device is opened and grabbed exclusively (EVIOCGRAB), so its keystrokes go only
+    to us, never to a console or another app. Key events are decoded (US layout,
+    Shift, keypad) into the scanned string, terminated by Enter. Linux only.
+  serial mode ("USB COM" / "virtual serial", set by scanning a setup barcode from the
+    scanner's manual): the dongle shows up as /dev/ttyACM0 (Linux) or
+    /dev/cu.usbmodem... (macOS) and sends each code as a line. Works on Linux and
+    macOS, steals no keystrokes. Device spec `serial:auto` or `serial:/dev/...`.
 
-  * inside The Pass add-on (pass_app.web starts a ScannerReader thread that
+Pure standard library (struct/fcntl/termios/os) so it runs unchanged in two places:
+
+  * inside the HTC add-on (pass_app.web starts a ScannerReader thread that
     calls the scan handler directly), and
-  * as a standalone daemon on another Pi (`pass-scanner.py`, a byte-for-byte
-    copy of this file), which POSTs each code to The Pass `/api/scan`.
+  * as a standalone daemon on another machine (`tools/scanner/pass-scanner.py`, a
+    byte-for-byte copy of this file), which POSTs each code to HTC's `/api/scan`.
 
 Daemon usage:
-  PASS_URL=http://192.168.1.92:8787 python3 pass-scanner.py [--device auto|/dev/input/eventN|name:TEXT]
-  python3 pass-scanner.py --list      # show input devices and which one auto picks
+  PASS_URL=http://192.168.1.92:8787 python3 pass-scanner.py [--device auto|usb:VVVV:PPPP|name:TEXT|serial:auto]
+  python3 pass-scanner.py --list      # show input devices / serial ports and which one would be picked
 """
 from __future__ import annotations
 
@@ -27,8 +33,10 @@ import json
 import logging
 import os
 import re
+import select
 import struct
 import sys
+import termios
 import threading
 import time
 import urllib.error
@@ -162,7 +170,7 @@ def events_for_text(text: str, t0: float = 1000.0, step: float = 0.004) -> bytes
 # ------------------------------------------------------------------ discovery
 SCANNER_HINTS = ("barcode", "scanner", "scan", "kbw", "symbol", "honeywell", "zebra",
                  "datalogic", "netum", "tera", "eyoyo", "inateck", "newland", "opticon",
-                 "zebex", "unitech", "nadamoo")
+                 "zebex", "unitech", "nadamoo", "barcod", "qrcode", "imager")
 
 
 @dataclass
@@ -263,6 +271,92 @@ def device_name(fd: int) -> str:
         return ""
 
 
+# ------------------------------------------------------------------ serial mode
+SERIAL_GLOBS = ("/dev/serial/by-id/*", "/dev/ttyACM*", "/dev/cu.usbmodem*", "/dev/ttyUSB*",
+                "/dev/cu.usbserial*", "/dev/cu.SLAB_USBtoUART*", "/dev/cu.wchusbserial*")
+
+
+def parse_serial_spec(spec: str) -> tuple[str, int]:
+    """'serial:auto' | 'serial:/dev/ttyACM0' | 'serial:/dev/ttyACM0@115200' -> (path|'auto', baud)."""
+    rest = spec.split(":", 1)[1].strip() if ":" in spec else ""
+    path, _, baud = rest.partition("@")
+    try:
+        b = int(baud) if baud else 9600
+    except ValueError:
+        b = 9600
+    return (path.strip() or "auto"), b
+
+
+def list_serial_ports(globs: Iterable[str] = SERIAL_GLOBS) -> list[str]:
+    seen, out = set(), []
+    for g in globs:
+        for p in sorted(glob.glob(g)):
+            real = os.path.realpath(p)
+            if real not in seen:
+                seen.add(real)
+                out.append(p)
+    return out
+
+
+def pick_serial(want: str, ports: list[str]) -> Optional[str]:
+    if want and want != "auto":
+        return want if os.path.exists(want) else None
+    return ports[0] if ports else None
+
+
+def open_serial(path: str, baud: int = 9600) -> int:
+    """Open a tty raw (8N1, no echo, no line editing) and return the fd."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        iflag, oflag, cflag, lflag, ispeed, ospeed, cc = termios.tcgetattr(fd)
+        iflag &= ~(termios.IGNBRK | termios.BRKINT | termios.PARMRK | termios.ISTRIP
+                   | termios.INLCR | termios.IGNCR | termios.ICRNL | termios.IXON)
+        oflag &= ~termios.OPOST
+        lflag &= ~(termios.ECHO | termios.ECHONL | termios.ICANON | termios.ISIG | termios.IEXTEN)
+        cflag &= ~(termios.CSIZE | termios.PARENB)
+        cflag |= termios.CS8 | termios.CLOCAL | termios.CREAD
+        speed = getattr(termios, f"B{baud}", termios.B9600)
+        cc[termios.VMIN], cc[termios.VTIME] = 0, 0
+        termios.tcsetattr(fd, termios.TCSANOW, [iflag, oflag, cflag, lflag, speed, speed, cc])
+    except termios.error:
+        pass                                                 # not a real tty (tests); read anyway
+    return fd
+
+
+class LineDecoder:
+    """Bytes from a serial scanner -> codes. Splits on CR/LF, drops control bytes
+    (some scanners wrap codes in STX/ETX), and caps a runaway buffer."""
+
+    def __init__(self, max_len: int = 4096):
+        self.buf = b""
+        self.max_len = max_len
+
+    @staticmethod
+    def _clean(raw: bytes) -> str:
+        text = raw.decode("utf-8", "replace")
+        return "".join(ch for ch in text if ch.isprintable()).strip()
+
+    def feed(self, data: bytes) -> list[str]:
+        self.buf += data
+        out = []
+        while True:
+            m = re.search(rb"[\r\n]", self.buf)
+            if not m:
+                break
+            line, self.buf = self.buf[:m.start()], self.buf[m.end():]
+            code = self._clean(line)
+            if code:
+                out.append(code)
+        if len(self.buf) > self.max_len:
+            self.buf = b""
+        return out
+
+    def flush(self) -> list[str]:
+        """No line ending came and the port went quiet: take what's there."""
+        code, self.buf = self._clean(self.buf), b""
+        return [code] if code else []
+
+
 # ------------------------------------------------------------------ reader
 @dataclass
 class ScannerStatus:
@@ -318,8 +412,11 @@ class ScannerReader:
     def run(self):
         while not self._stop.is_set():
             devs = list_devices(self.sys_root, self.dev_root)
-            self.status.seen = [f"{d.path} {d.name!r}" + (" [kbd]" if d.keyboard_like else "")
-                                for d in devs]
+            self.status.seen = [f"{d.path} {d.name!r} usb:{d.vendor}:{d.product}"
+                                + (" [kbd]" if d.keyboard_like else "") for d in devs]
+            if self.spec.lower().startswith("serial:"):
+                self._run_serial()
+                continue
             dev = pick_device(self.spec, devs)
             if dev is None:
                 msg = f"no scanner matching {self.spec!r}; input devices: {self.status.seen or 'none'}"
@@ -360,6 +457,59 @@ class ScannerReader:
                     out = self.decoder.feed(typ, code, val, t)
                     if out:
                         self._emit(out)
+        finally:
+            os.close(fd)
+
+    # ---- serial mode
+    def _run_serial(self):
+        want, baud = parse_serial_spec(self.spec)
+        ports = list_serial_ports()
+        self.status.seen = ports
+        path = pick_serial(want, ports)
+        if path is None:
+            msg = f"no serial scanner at {want!r}; serial ports: {ports or 'none'}"
+            if self._announced != msg:
+                log.info(msg)
+                self._announced = msg
+            self.status.error = "not found"
+            self._stop.wait(self.retry)
+            return
+        self._announced = None
+        try:
+            self.consume_serial(path, baud)
+        except OSError as e:
+            self.status.error = str(e)
+            log.warning("serial scanner %s: %s", path, e)
+        self.status.connected = False
+        self._stop.wait(self.retry)
+
+    def consume_serial(self, path: str, baud: int = 9600, idle: float = 0.15):
+        """Open a serial port raw and emit one code per line until it goes away.
+        A code with no line ending is taken once the port is quiet for `idle` seconds."""
+        fd = open_serial(path, baud)
+        try:
+            self.status.device, self.status.connected, self.status.error = path, True, ""
+            self.status.name, self.status.grabbed = f"serial {baud} baud", False
+            log.info("reading serial scanner %s at %d baud", path, baud)
+            lines = LineDecoder()
+            while not self._stop.is_set():
+                ready, _, _ = select.select([fd], [], [], idle)
+                if not ready:
+                    for code in lines.flush():
+                        self._emit(code)
+                    continue
+                try:
+                    chunk = os.read(fd, 1024)
+                except BlockingIOError:
+                    continue
+                except OSError as e:
+                    if e.errno == 5:                       # EIO: device unplugged / pty closed
+                        break
+                    raise
+                if not chunk:
+                    break
+                for code in lines.feed(chunk):
+                    self._emit(code)
         finally:
             os.close(fd)
 
@@ -427,11 +577,12 @@ class Poster:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="USB barcode scanner -> The Pass")
+    ap = argparse.ArgumentParser(description="USB barcode scanner -> HTC")
     ap.add_argument("--url", default=os.environ.get("PASS_URL", "http://192.168.1.92:8787"))
     ap.add_argument("--token", default=os.environ.get("PASS_TOKEN", ""))
     ap.add_argument("--device", default=os.environ.get("PASS_SCANNER_DEVICE", "auto"),
-                    help="auto | /dev/input/eventN | /dev/input/by-id/... | name:TEXT | usb:VVVV:PPPP")
+                    help="auto | /dev/input/eventN | /dev/input/by-id/... | name:TEXT | usb:VVVV:PPPP"
+                         " | serial:auto | serial:/dev/ttyACM0[@baud]")
     ap.add_argument("--no-grab", action="store_true",
                     default=os.environ.get("PASS_SCANNER_GRAB", "1") in ("0", "false", "no"))
     ap.add_argument("--list", action="store_true", help="list input devices and exit")
@@ -441,6 +592,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
     if a.list:
+        ports = list_serial_ports()
+        if a.device.lower().startswith("serial:") or not os.path.isdir("/sys/class/input"):
+            want, baud = parse_serial_spec(a.device if a.device.lower().startswith("serial:")
+                                           else "serial:auto")
+            pick = pick_serial(want, ports)
+            for p in ports:
+                print(f"{p}{'  <== picked' if p == pick else ''}")
+            if not ports:
+                print("no serial ports. Put the scanner in USB COM / virtual serial mode (a setup "
+                      "barcode in its manual), plug the dongle in, and run --list again.")
+            return 0
         devs = list_devices()
         pick = pick_device(a.device, devs)
         for d in devs:
@@ -453,7 +615,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
     handler = (lambda c: print(c, flush=True)) if a.print else Poster(a.url, a.token)
     reader = ScannerReader(handler, spec=a.device, do_grab=not a.no_grab)
-    log.info("The Pass scanner daemon: device=%s -> %s", a.device,
+    log.info("HTC scanner daemon: device=%s -> %s", a.device,
              "stdout" if a.print else handler.url)
     try:
         reader.run()

@@ -55,7 +55,7 @@ configuration:
     name: PNG previews to keep
   scanner_device:
     name: Barcode scanner
-    description: "auto = a USB keyboard whose name looks like a scanner (never a plain keyboard). Or usb:VVVV:PPPP (best for a wireless dongle), name:<part of its name>, /dev/input/eventN, or serial:/dev/ttyACM0 for a scanner in virtual-serial mode. off = browser pages only."
+    description: "auto = a USB keyboard whose name looks like a scanner (never a plain keyboard). Or usb:VVVV:PPPP (best for a wireless dongle), name:<part of its name>, /dev/input/eventN, or serial:auto (serial:/dev/ttyACM0) for a scanner in USB COM / virtual-serial mode. off = browser pages only. /api/health lists what it sees, with USB ids."
   scanner_grab:
     name: Grab the scanner exclusively
     description: Scanner keystrokes go only to HTC, so no page has to be focused. Leave on.

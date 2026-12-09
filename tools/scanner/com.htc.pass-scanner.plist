@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- macOS: run the HTC scanner reader at login (launchd user agent).
+     The scanner must be in USB COM / virtual serial mode: macOS can't read a keyboard-mode
+     scanner without a focused window. __HOME__ is replaced by the install command in README.md. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.htc.pass-scanner</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>__HOME__/.local/bin/pass-scanner.py</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PASS_URL</key><string>http://192.168.1.92:8787</string>
+    <key>PASS_SCANNER_DEVICE</key><string>serial:auto</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/htc-scanner.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/htc-scanner.log</string>
+</dict>
+</plist>

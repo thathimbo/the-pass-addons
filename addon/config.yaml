@@ -27,6 +27,8 @@ watchdog: http://[HOST]:[PORT:8787]/api/health
 # Label printer (QIN D450, USB; replaced the Polono PL80E). usblp exposes it as /dev/usb/lp0 on HA OS.
 # Missing paths are ignored by Supervisor and picked up on hot-plug.
 usb: true
+# Serial ports (/dev/ttyACM*, /dev/ttyUSB*, /dev/serial/by-id) for a scanner in USB COM mode (scanner_device: serial:auto).
+uart: true
 devices:
   - /dev/usb/lp0
   - /dev/usb/lp1

@@ -1,5 +1,5 @@
 [Unit]
-Description=The Pass: USB barcode scanner -> The Pass /api/scan
+Description=HTC: USB barcode scanner -> HTC /api/scan
 After=network-online.target
 
 [Service]

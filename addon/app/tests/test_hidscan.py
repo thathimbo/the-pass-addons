@@ -165,6 +165,78 @@ def test_daemon_poster_queues_when_pass_is_down():
 
 
 def test_daemon_copy_matches_addon_module():
-    daemon = ROOT / "scanner" / "pass-scanner.py"
-    if daemon.exists():                                  # only in the monorepo checkout
-        assert daemon.read_bytes() == (ROOT / "app" / "pass_app" / "hidscan.py").read_bytes()
+    daemon = ROOT.parent / "tools" / "scanner" / "pass-scanner.py"
+    assert daemon.exists(), daemon                       # repo layout: addon/ and tools/ side by side
+    assert daemon.read_bytes() == (ROOT / "app" / "pass_app" / "hidscan.py").read_bytes()
+
+
+# ------------------------------------------------------------------ serial mode (USB COM dongle)
+import os  # noqa: E402
+
+from conftest import Helper  # noqa: E402
+from pass_app.hidscan import LineDecoder, parse_serial_spec, pick_serial  # noqa: E402
+
+
+def test_line_decoder():
+    d = LineDecoder()
+    assert d.feed(b"\x02S234567\x03\r\nC2") == ["S234567"]       # STX/ETX wrapper, CRLF
+    assert d.feed(b"22222\r") == ["C222222"]                       # split across reads, CR only
+    assert d.feed(b"\n\n") == []                                   # blank lines ignored
+    assert d.feed(b"RETRO:4") == [] and d.flush() == ["RETRO:4"]  # no terminator: taken when quiet
+    assert d.flush() == []
+
+
+def test_serial_spec():
+    assert parse_serial_spec("serial:auto") == ("auto", 9600)
+    assert parse_serial_spec("serial:") == ("auto", 9600)
+    assert parse_serial_spec("serial:/dev/ttyACM0@115200") == ("/dev/ttyACM0", 115200)
+    assert parse_serial_spec("serial:/dev/cu.usbmodem14101") == ("/dev/cu.usbmodem14101", 9600)
+    assert pick_serial("auto", ["/dev/ttyACM0", "/dev/ttyACM1"]) == "/dev/ttyACM0"
+    assert pick_serial("auto", []) is None
+    assert pick_serial("/nope/ttyX", []) is None
+
+
+def _pty():
+    master, slave = os.openpty()
+    return master, slave, os.ttyname(slave)
+
+
+def test_serial_reader_reads_lines_from_a_tty():
+    master, slave, path = _pty()
+    got = []
+    r = ScannerReader(got.append, spec=f"serial:{path}")
+    t = threading.Thread(target=r.consume_serial, args=(path, 9600), daemon=True)
+    t.start()
+    time.sleep(0.2)
+    os.write(master, b"S234567\r\nC222222\r\n")
+    os.write(master, b"SABCDEF")                      # no line ending at all
+    deadline = time.time() + 3
+    while len(got) < 3 and time.time() < deadline:
+        time.sleep(0.05)
+    r.stop()
+    t.join(2)
+    os.close(master)
+    os.close(slave)
+    assert got == ["S234567", "C222222", "SABCDEF"]
+    assert r.status.connected and r.status.scans == 3 and r.status.grabbed is False
+
+
+def test_addon_serial_scanner_drives_the_scan_loop(make_client):
+    master, slave, path = _pty()
+    c = make_client(start_workers=True, scanner_device=f"serial:{path}")
+    try:
+        h = Helper(c)
+        p = h.project("Serial", ["one"])
+        deadline = time.time() + 5
+        while not c.get("/api/health").json()["scanner"].get("connected") and time.time() < deadline:
+            time.sleep(0.05)
+        os.write(master, (p["code"] + "\r\n").encode())
+        while h.get(p["id"])["tasks"][0]["status"] != "in_progress" and time.time() < deadline:
+            time.sleep(0.05)
+        assert h.get(p["id"])["tasks"][0]["status"] == "in_progress"
+        sc = c.get("/api/health").json()["scanner"]
+        assert sc["device"] == path and sc["last_code"] == p["code"]
+    finally:
+        c.app.state.scanner.stop()
+        os.close(master)
+        os.close(slave)
