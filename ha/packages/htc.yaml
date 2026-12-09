@@ -1,7 +1,7 @@
 # HTC (Himbo Task Control) <-> Home Assistant.
 #
 # HTC posts its focus.* events here (register the webhook in HTC once, see docs/DEPLOY.md):
-#   POST /api/webhooks {"url": "http://<ha>:8123/api/webhook/${HA_WEBHOOK_ID_HTC}", "events": "focus.*"}
+#   POST /api/webhooks {"url": "http://<ha>:8123/api/webhook/htc-focus-9f4c2e7a1b", "events": "focus.*"}
 # Envelope: {id, event, at, data: {session: {state, remaining_s, ...}, task, project}}
 #
 # Gives:
@@ -15,7 +15,7 @@
 template:
   - trigger:
       - trigger: webhook
-        webhook_id: ${HA_WEBHOOK_ID_HTC}
+        webhook_id: htc-focus-9f4c2e7a1b
         allowed_methods: [POST]
         local_only: true
     sensor:

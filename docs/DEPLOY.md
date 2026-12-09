@@ -27,12 +27,11 @@ Check: `http://192.168.1.92:8787/api/health` shows `"version": "0.4.0"` and an `
 
 ## 4. Home Assistant package
 - Copy `ha/packages/htc.yaml` and the updated `notification_intake.yaml` into `/config/packages/`.
-- Add `HA_WEBHOOK_ID_HTC` to wherever the other `${HA_WEBHOOK_ID_*}` values are substituted.
 - If `focus.yaml` / `timer.focus_pomodoro` still exist, remove them (nothing else uses them).
 - Check configuration, restart.
 - Register the webhook in HTC (once):
 ```bash
-curl -X POST http://192.168.1.92:8787/api/webhooks -H 'Content-Type: application/json' -d '{"url":"http://192.168.1.92:8123/api/webhook/<HA_WEBHOOK_ID_HTC>","events":"focus.*"}'
+curl -X POST http://192.168.1.92:8787/api/webhooks -H 'Content-Type: application/json' -d '{"url":"http://192.168.1.92:8123/api/webhook/htc-focus-9f4c2e7a1b","events":"focus.*"}'
 ```
 - n8n: make sure the HTC webhooks used by "progress → Deck" and "HTC → ClickUp" filter
   `project.*,task.*` (so `focus.*` traffic stays out). `GET /api/webhooks` lists them.
