@@ -232,3 +232,12 @@ def test_moving_to_todo_prints_the_card_once(h):
 def test_ha_sidebar_opens_the_board(h):
     assert "HTC board" in h.c.get("/", headers={"X-Ingress-Path": "/api/hassio_ingress/x"}).text
     assert "HTC board" not in h.c.get("/").text and "HTC board" in h.c.get("/board").text
+
+
+def test_glance_summary(client):
+    r = client.get("/api/glance")
+    assert r.status_code == 200
+    g = r.json()
+    for k in ("status", "headline", "time_left", "board", "counts", "phase"):
+        assert k in g
+    assert client.get("/glance").status_code == 200

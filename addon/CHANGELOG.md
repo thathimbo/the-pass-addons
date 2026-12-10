@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.4
+- New `GET /api/glance`: read-only summary for wall displays, TRMNL and HA REST sensors (status, headline, time left, board columns and counts).
+- New `/glance` page: big read-only view for a touch display, with a link to the board.
+- Calmer buttons: the bright yellow buttons are now slate.
+
 ## 0.4.3
 - Board: no redraw unless something changed, the timer strip keeps its height, and taps right after
   a redraw or during a move are ignored (a second project was moved by a shifted button).

@@ -176,6 +176,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def board():
         return FileResponse(STATIC / "board.html")
 
+    @app.get("/glance", include_in_schema=False)
+    def glance_page():
+        return FileResponse(STATIC / "glance.html")
+
     @app.get("/scanner", include_in_schema=False)
     def scanner():
         return FileResponse(STATIC / "scanner.html")
@@ -249,6 +253,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def desk():
         """Compact state for the HTC Desk screen (polled every 2 s). Flat keys, small payload."""
         return core.desk()
+
+    @app.get("/api/glance", tags=["views"])
+    def glance():
+        """Read-only summary for wall displays and TRMNL: status, headline, time left, board columns."""
+        return core.glance()
 
     @app.get("/api/focus", tags=["timer"])
     def focus():

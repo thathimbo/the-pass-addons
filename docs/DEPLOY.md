@@ -57,3 +57,11 @@ Hardware checklist after flashing:
 Plug the dongle into the HA box, restart the add-on, open `/api/health` → `scanner`. If not picked,
 set `scanner_device: usb:VVVV:PPPP` from its `seen` line. For the island computer or the Mac, see
 `tools/scanner/README.md`.
+
+## Wall displays and TRMNL
+- Island touch display: open `http://192.168.1.92:8787/glance` in kiosk mode.
+- Any display or script: `GET http://192.168.1.92:8787/api/glance` (read-only JSON, no token).
+  Useful keys: `status`, `headline`, `subline`, `time_left`, `counts`, `board`.
+- TRMNL: a Private Plugin in polling mode fetches from TRMNL's cloud, so it needs a URL reachable
+  from the internet (or a self-hosted TRMNL server on the LAN). Point it at `/api/glance` and use
+  `{{ headline }}`, `{{ status }}`, `{{ time_left }}` in the markup.

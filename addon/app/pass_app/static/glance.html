@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HTC</title>
+<style>
+  body{margin:0;background:#111;color:#eee;font:20px/1.35 Inter,"DejaVu Sans",system-ui,sans-serif;padding:24px;box-sizing:border-box;min-height:100vh}
+  #status{font-size:18px;letter-spacing:.12em;text-transform:uppercase;color:#9aa}
+  #head{font-size:44px;font-weight:700;margin:6px 0}
+  #sub{color:#aaa} #time{font-size:110px;font-weight:700;font-variant-numeric:tabular-nums;margin:10px 0}
+  .running #time{color:#7ee0a1} .paused #time{color:#c9b98a} .rate #time{color:#ff8a8a}
+  .cols{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:24px}
+  .col{background:#1b1b1b;border-radius:12px;padding:12px;font-size:16px}
+  .col h2{font-size:13px;color:#999;text-transform:uppercase;letter-spacing:.1em;margin:0 0 8px}
+  .col div{padding:4px 0;border-bottom:1px solid #262626}
+  a{color:#9fb7d0;position:fixed;right:20px;top:20px;font-size:16px}
+</style></head><body>
+<a href="board">Board →</a>
+<div id="status"></div><div id="head"></div><div id="sub"></div><div id="time"></div>
+<div class="cols" id="cols"></div>
+<script>
+let g=null, got=0;
+const names={backlog:"Backlog",todo:"To do",in_progress:"In progress",ready_to_close:"Ready to close"};
+async function load(){ try{ g=await (await fetch("api/glance")).json(); got=Date.now(); draw(); }catch(e){} }
+function draw(){
+  if(!g) return;
+  document.body.className=g.phase;
+  status.textContent=g.status; head.textContent=g.headline; sub.textContent=g.subline;
+  let r=g.remaining_s; if(g.phase==="running") r=Math.max(0,r-Math.floor((Date.now()-got)/1000));
+  time.textContent=g.time_left ? `${Math.floor(r/60)}:${String(r%60).padStart(2,"0")}` : "";
+  cols.innerHTML=Object.keys(names).map(k=>`<div class="col"><h2>${names[k]} · ${g.counts[k]}</h2>${
+    g.board[k].map(t=>`<div>${t.replace(/</g,"&lt;")}</div>`).join("")}</div>`).join("");
+}
+load(); setInterval(load,5000); setInterval(draw,1000);
+</script></body></html>

@@ -1028,6 +1028,26 @@ class Pass:
         # The desk screen's fonts are ASCII only: fold quotes, dashes and accents.
         return {k: (_ascii(v) if isinstance(v, str) else v) for k, v in out.items()}
 
+    def glance(self) -> dict:
+        """Read-only summary for wall displays (island touchscreen, TRMNL, HA REST sensors).
+        Everything desk() has, plus ready-to-print text lines and the board by column."""
+        d = self.desk()
+        rem = int(d["remaining_s"] or 0)
+        d["time_left"] = f"{rem // 60}:{rem % 60:02d}" if d["phase"] in ("running", "paused", "ready") else ""
+        labels = {"idle": "No timer", "ready": "Scan slip to start", "running": "Working",
+                  "paused": "Paused", "rate": "Rate it on the desk"}
+        d["status"] = labels.get(d["phase"], d["phase"])
+        d["headline"] = d["task"] or "Nothing in progress"
+        d["subline"] = (f"{d['callsign']} - step {d['step']}/{d['steps']}" if d["task"] else
+                        (f"Next due: {d['next_due']} ({d['next_due_label']})" if d["next_due"] else ""))
+        cols = {"backlog": [], "todo": [], "in_progress": [], "ready_to_close": []}
+        for r in self.db.all("SELECT id, title, status FROM projects WHERE status IN "
+                             "('backlog','todo','in_progress','ready_to_close') ORDER BY id"):
+            cols[r["status"]].append(_ascii(r["title"]))
+        d["board"] = cols
+        d["counts"] = {k: len(v) for k, v in cols.items()}
+        return d
+
     def _next_due(self) -> dict | None:
         rows = self.db.all("SELECT title, due FROM projects WHERE status!='closed' AND due!=''")
         best = None
