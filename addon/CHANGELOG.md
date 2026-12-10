@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.4.6
+- CUPS printing can be set from the always-visible Label printer device field: QUEUE@HOST:PORT (e.g. _D450_2@192.168.1.27:631). The separate CUPS fields still work and take priority.
+
 ## 0.4.5
 - Printer settings descriptions rewritten for a CUPS printer shared from another computer (the D450 on the Mac); notes where the hidden CUPS queue field is.
 

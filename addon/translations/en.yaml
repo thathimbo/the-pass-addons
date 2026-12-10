@@ -12,10 +12,10 @@ configuration:
     name: Cut after each slip
   label_printer:
     name: Label printer
-    description: "Where 4x6 project cards print. cups = a CUPS printer queue, such as the D450 shared from the Mac (fill in the two CUPS fields below). tspl_usb = a TSPL label printer plugged into this HA box by USB. png = save card images only, nothing prints."
+    description: "Where 4x6 project cards print. cups = a CUPS printer queue, such as the D450 shared from the Mac (set Label printer device to QUEUE@HOST:PORT, e.g. _D450_2@192.168.1.27:631). tspl_usb = a TSPL label printer plugged into this HA box by USB. png = save card images only, nothing prints."
   label_device:
     name: Label printer device
-    description: "USB printer node, normally /dev/usb/lp0. Use 'auto' to take the first /dev/usb/lp*."
+    description: "With Label printer = cups: the queue and computer as QUEUE@HOST:PORT, e.g. _D450_2@192.168.1.27:631 (Mac must be awake). With tspl_usb: the USB node, normally /dev/usb/lp0, or auto."
   label_density:
     name: Label darkness (0-15)
   label_speed:

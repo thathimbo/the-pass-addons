@@ -52,9 +52,13 @@ def options_to_env(o: dict) -> dict[str, str]:
             "width_mm": o.get("label_width_mm", 100), "height_mm": o.get("label_height_mm", 150),
         })
         env["PASS_LABEL_PRINTER"] = f"tspl:{o.get('label_device') or 'auto'}?{q}"
-    elif lmode == "cups" and o.get("cups_queue"):
-        server = (o.get("cups_server") or "").strip()
-        env["PASS_LABEL_PRINTER"] = f"cups://{o['cups_queue']}" + (f"@{server}" if server else "")
+    elif lmode == "cups" and (o.get("cups_queue") or "@" in (o.get("label_device") or "")):
+        if o.get("cups_queue"):
+            queue = o["cups_queue"].strip()
+            server = (o.get("cups_server") or "").strip()
+        else:  # the always-visible device field, written QUEUE@HOST:PORT
+            queue, _, server = o["label_device"].strip().partition("@")
+        env["PASS_LABEL_PRINTER"] = f"cups://{queue}" + (f"@{server}" if server else "")
     else:
         env["PASS_LABEL_PRINTER"] = "png"
     return env
