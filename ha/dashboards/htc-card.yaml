@@ -1,0 +1,49 @@
+# HTC dashboard card. Paste into a dashboard: Edit → Add card → Manual.
+# Desk entity ids assume the ESPHome device is named "htc-desk".
+type: vertical-stack
+cards:
+  - type: tile
+    entity: sensor.htc_focus_phase
+    name: Focus
+    icon: mdi:timer-outline
+    features_position: bottom
+  - type: entities
+    show_header_toggle: false
+    entities:
+      - entity: binary_sensor.htc_focus_active
+        name: Focus running
+      - type: attribute
+        entity: sensor.htc_focus_phase
+        attribute: step
+        name: Step
+      - type: attribute
+        entity: sensor.htc_focus_phase
+        attribute: project
+        name: Project
+      - type: attribute
+        entity: sensor.htc_focus_phase
+        attribute: ends_at
+        name: Ends
+        format: relative
+  - type: entities
+    title: Desk light
+    show_header_toggle: false
+    entities:
+      - entity: binary_sensor.htc_desk_htc_reachable
+        name: HTC reachable
+      - entity: sensor.htc_desk_htc_phase
+        name: Desk phase
+      - entity: switch.htc_desk_lamps
+        name: Lamps
+      - entity: light.htc_desk_screen_backlight
+        name: Screen
+      - entity: select.htc_desk_face
+      - entity: select.htc_desk_palette
+      - entity: sensor.htc_desk_battery_voltage
+        name: Battery
+  - type: button
+    name: Open HTC board
+    icon: mdi:view-column
+    tap_action:
+      action: navigate
+      navigation_path: /hassio/ingress/df1896f6_the_pass
