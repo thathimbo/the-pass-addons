@@ -249,6 +249,9 @@ script:
           url: ${htc_url}/api/desk
           capture_response: true
           max_response_buffer_size: 2kB
+          on_error:
+            then:
+              - logger.log: "HTC poll failed"
           on_response:
             then:
               - lambda: |-
@@ -296,6 +299,10 @@ script:
             Content-Type: application/json
             X-Pass-Token: !secret htc_token
           body: !lambda 'return payload;'
+          # Read the whole reply: an unread body leaves the connection dirty and the
+          # next polls fail, which showed up as "HTC offline" right after a tap.
+          capture_response: true
+          max_response_buffer_size: 4kB
           on_response:
             then:
               - if:
@@ -303,10 +310,12 @@ script:
                     lambda: 'return response->status_code >= 400;'
                   then:
                     - rtttl.play: 'err:d=16,o=5,b=200:c,p,c'
-              - script.execute: htc_poll
+              # No nested request here: let the 1 s interval poll on its next tick.
+              - lambda: 'id(htc_last_try) = 0; id(htc_last_ok) = millis();'
           on_error:
             then:
               - rtttl.play: 'err:d=16,o=5,b=200:c,p,c'
+              - lambda: 'id(htc_last_try) = 0;'
 
   # Which page belongs on screen. HTC wins whenever a slip/timer is out.
   - id: route
