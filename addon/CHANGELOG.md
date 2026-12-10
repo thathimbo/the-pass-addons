@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.3
+- Board: no redraw unless something changed, the timer strip keeps its height, and taps right after
+  a redraw or during a move are ignored (a second project was moved by a shifted button).
+- AI step breakdown waits up to 120 s (was 20 s) and retries once; slow local models gave no steps.
+
 ## 0.4.2
 - **Board** (`/board`, and what HA's **HTC** sidebar item opens): Backlog / To do / In progress /
   Ready to close, with big buttons. "Check out" moves a project to To do and prints its card.

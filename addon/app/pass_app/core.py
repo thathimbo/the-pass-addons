@@ -7,7 +7,7 @@ Statuses
            in_progress -> todo again when the card is rescanned while its slip is open
   slip:    open -> done | void ; info slips (notices) are status 'info'
 
-Timer (v0.4.2). Every step carries estimate_min (see estimate.py), printed on its slip.
+Timer (v0.4.3). Every step carries estimate_min (see estimate.py), printed on its slip.
   scan the slip          -> timer starts with the estimate        (session: running)
   top button / API       -> pause, resume, +N min, cancel          (paused | running | cancelled)
   timer runs out, or the slip is scanned again (finished early)    -> rating screen (rate)
@@ -229,7 +229,7 @@ class Pass:
         self.events.emit("task.estimated", {**self._task_payload(self.task(tid)), "source": source})
 
     def _backfill_estimates(self):
-        """Steps created before v0.4.2 (or while HA was down) get an estimate in the background."""
+        """Steps created before v0.4.3 (or while HA was down) get an estimate in the background."""
         try:
             rows = self.db.all("SELECT id FROM tasks WHERE estimate_min IS NULL AND status!='done'")
             for r in rows:

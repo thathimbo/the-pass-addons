@@ -5,7 +5,7 @@
   body{margin:0;background:#121212;color:#eee;font:17px/1.4 Inter,"DejaVu Sans",system-ui,sans-serif;padding:14px}
   header{display:flex;gap:12px;align-items:center;flex-wrap:wrap} h1{font-size:22px;margin:0 auto 0 0}
   a{color:#ffc53d} .s{color:#aaa;font-size:14px}
-  #now{background:#1b2a1f;border:1px solid #2f5e3a;border-radius:12px;padding:12px;margin:12px 0;display:none}
+  #now{background:#1b2a1f;border:1px solid #2f5e3a;border-radius:12px;padding:12px;margin:12px 0;min-height:24px}
   .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;margin-top:12px}
   .col{background:#1a1a1a;border-radius:12px;padding:10px;min-height:80px}
   .col h2{font-size:14px;color:#aaa;text-transform:uppercase;letter-spacing:.1em;margin:4px 4px 10px}
@@ -36,15 +36,25 @@ const MOVES = {
   ready_to_close: [["done","Close ✓","closed"]],
 };
 function toast(t){ const m=document.getElementById("msg"); m.textContent=t; m.style.display="block"; clearTimeout(toast.t); toast.t=setTimeout(()=>m.style.display="none",3500); }
+let busy = false, drawnAt = 0;
 async function move(id, to){
+  // Ignore taps during a move and right after a redraw (a button may have shifted under the finger).
+  if (busy || Date.now() - drawnAt < 800) return;
+  busy = true;
+  try {
   const r = to === "print"
     ? await fetch(`api/projects/${id}/print-card`, {method:"POST", headers:H()})
     : await fetch(`api/projects/${id}`, {method:"PATCH", headers:H({"Content-Type":"application/json"}), body: JSON.stringify({status: to, via: "board"})});
   toast(r.ok ? (to==="todo" ? "Moved to To do — card printing." : to==="print" ? "Card printing." : "Moved.") : "Didn't work: " + (await r.text()).slice(0,120));
+  } finally { busy = false; }
   load();
 }
 async function load(){
+  if (busy) return;
   const [ps, d] = await Promise.all([fetch("api/projects").then(r=>r.json()), fetch("api/desk").then(r=>r.json())]);
+  const sig = JSON.stringify([ps.map(p => [p.id, p.status, p.tasks.map(t => [t.status, t.estimate_min])]), d.phase, d.task]);
+  if (sig === load.sig) { showNow(d); return; }   // nothing moved: don't redraw under the finger
+  load.sig = sig;
   for (const k of Object.keys(MOVES)) document.getElementById(k).innerHTML = "";
   for (const p of ps) {
     const box = document.getElementById(p.status); if (!box) continue;
@@ -55,13 +65,17 @@ async function load(){
       ${open[0] ? `<br>next: ${esc(open[0].title)}` : ""}</div>
       <div class="btns">${MOVES[p.status].map(([c,l,to]) => `<button class="${c}" onclick="move(${p.id},'${to}')">${l}</button>`).join("")}</div></div>`);
   }
+  drawnAt = Date.now();
   for (const k of Object.keys(MOVES)) { const b=document.getElementById(k); if(!b.innerHTML) b.innerHTML = `<div class="s">—</div>`; }
+  showNow(d);
+}
+function showNow(d){
   const now = document.getElementById("now");
   if (d.phase && d.phase !== "idle") {
     const m = Math.floor((d.remaining_s||0)/60), s = String((d.remaining_s||0)%60).padStart(2,"0");
     now.style.display = "block";
     now.innerHTML = `<b>${esc(d.phase)}</b> · ${esc(d.task)} <span class="s">(${esc(d.project)} ${d.step}/${d.steps})</span> · ${m}:${s} left`;
-  } else now.style.display = "none";
+  } else now.innerHTML = `<span class="s">No timer running.</span>`;
 }
 load(); setInterval(load, 5000);
 </script></body></html>

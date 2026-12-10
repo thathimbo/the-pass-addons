@@ -87,11 +87,11 @@ class HAClient:
     def configured(self) -> bool:
         return bool(self.base and self.token)
 
-    def post(self, path: str, body: dict) -> dict:
+    def post(self, path: str, body: dict, timeout: float | None = None) -> dict:
         req = urllib.request.Request(
             self.base + path, data=json.dumps(body).encode(), method="POST",
             headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=self.timeout) as r:
+        with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
             return json.loads(r.read().decode() or "{}")
 
 
@@ -155,6 +155,9 @@ def parse_steps(data) -> list[dict]:
     return out[:8]
 
 
+BREAKDOWN_TIMEOUT = 120.0  # local models can take a minute to write 8 steps
+
+
 def ask_breakdown(client: HAClient, agent: str, title: str, notes: str = "") -> list[dict]:
     prompt = BREAKDOWN_PROMPT.format(title=title, notes=("Notes: " + notes[:800]) if notes else "")
     if agent == "ai_task" or agent.startswith("ai_task."):
@@ -163,11 +166,11 @@ def ask_breakdown(client: HAClient, agent: str, title: str, notes: str = "") -> 
                                         "required": True, "selector": {"object": {}}}}}
         if agent.startswith("ai_task."):
             body["entity_id"] = agent
-        res = client.post("/services/ai_task/generate_data?return_response", body)
+        res = client.post("/services/ai_task/generate_data?return_response", body, timeout=BREAKDOWN_TIMEOUT)
         return parse_steps((res.get("service_response") or res).get("data"))
     res = client.post("/conversation/process", {
         "text": prompt + '\nReply with JSON only: {"steps":[{"title":"...","minutes":15}]}',
-        "agent_id": agent, "language": "en"})
+        "agent_id": agent, "language": "en"}, timeout=BREAKDOWN_TIMEOUT)
     speech = (((res.get("response") or {}).get("speech") or {}).get("plain") or {}).get("speech", "")
     return parse_steps(speech)
 
@@ -208,7 +211,14 @@ class Estimator:
         if not self.enabled:
             return []
         try:
-            return ask_breakdown(self.client, self.agent, title, notes)
+            for attempt in (1, 2):   # one retry: local models sometimes stall or ramble
+                try:
+                    steps = ask_breakdown(self.client, self.agent, title, notes)
+                    if steps:
+                        return steps
+                except Exception as e:  # noqa: BLE001
+                    self.last_error = f"breakdown: {e}"[:200]
+            return []
         except Exception as e:  # noqa: BLE001
             self.last_error = f"breakdown: {e}"[:200]
             return []
