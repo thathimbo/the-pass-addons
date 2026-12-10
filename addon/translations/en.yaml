@@ -12,7 +12,7 @@ configuration:
     name: Cut after each slip
   label_printer:
     name: Label printer
-    description: "tspl_usb = Polono PL80E over USB (direct TSPL). cups = through the CUPS add-on. png = previews only."
+    description: "Where 4x6 project cards print. cups = a CUPS printer queue, such as the D450 shared from the Mac (fill in the two CUPS fields below). tspl_usb = a TSPL label printer plugged into this HA box by USB. png = save card images only, nothing prints."
   label_device:
     name: Label printer device
     description: "USB printer node, normally /dev/usb/lp0. Use 'auto' to take the first /dev/usb/lp*."
@@ -36,9 +36,10 @@ configuration:
     description: Rows burning more than this fraction of dots get their solid areas hatched 50%, so the printer is not overloaded (0 = off). 0.5 is safe.
   cups_queue:
     name: CUPS queue name (cups mode only)
+    description: "The printer's queue name on the CUPS server, exactly as it appears there, e.g. _D450_2. Turn on 'Show unused optional configuration options' to see this field."
   cups_server:
     name: CUPS server (cups mode only)
-    description: The CUPS add-on listens on the host network, usually 172.30.32.1:631.
+    description: "host:port of the computer sharing the printer, e.g. 192.168.1.27:631 for the Mac (use the IP; .local names may not resolve). That computer must be awake. Use 172.30.32.1:631 only for a CUPS add-on on this HA box."
   base_url:
     name: Base URL for phones
     description: Address phones use to open the retro form from the retro slip QR (LAN IP + :8787).

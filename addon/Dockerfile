@@ -1,7 +1,7 @@
 # Multi-arch (amd64 + arm64) Home Assistant Python base, pinned.
 FROM ghcr.io/home-assistant/base-python:3.13-alpine3.24-2026.08.0
 
-ARG BUILD_VERSION=0.4.4
+ARG BUILD_VERSION=0.4.5
 ARG BUILD_ARCH
 
 # DejaVu fonts for slip/card rendering; cups-client only for the optional CUPS fallback.

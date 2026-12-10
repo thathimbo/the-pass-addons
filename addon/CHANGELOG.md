@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.4.5
+- Printer settings descriptions rewritten for a CUPS printer shared from another computer (the D450 on the Mac); notes where the hidden CUPS queue field is.
+
 ## 0.4.4
 - New `GET /api/glance`: read-only summary for wall displays, TRMNL and HA REST sensors (status, headline, time left, board columns and counts).
 - New `/glance` page: big read-only view for a touch display, with a link to the board.
