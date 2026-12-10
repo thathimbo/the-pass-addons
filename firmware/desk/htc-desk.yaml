@@ -248,7 +248,7 @@ script:
       - http_request.get:
           url: ${htc_url}/api/desk
           capture_response: true
-          max_response_buffer_size: 2kB
+          max_response_buffer_size: 1kB
           on_error:
             then:
               - logger.log: "HTC poll failed"
@@ -299,10 +299,6 @@ script:
             Content-Type: application/json
             X-Pass-Token: !secret htc_token
           body: !lambda 'return payload;'
-          # Read the whole reply: an unread body leaves the connection dirty and the
-          # next polls fail, which showed up as "HTC offline" right after a tap.
-          capture_response: true
-          max_response_buffer_size: 4kB
           on_response:
             then:
               - if:
@@ -552,7 +548,7 @@ lvgl:
   id: lvgl_comp
   displays: tft
   touchscreens: touch
-  buffer_size: 25%
+  buffer_size: 12%   # 25% left too little heap for HTTP (allocation failures)
   rotation: 0
   on_idle:
     timeout: 2min
