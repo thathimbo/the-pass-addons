@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Board · HTC</title>
+<style>
+  body{margin:0;background:#121212;color:#eee;font:17px/1.4 Inter,"DejaVu Sans",system-ui,sans-serif;padding:14px}
+  header{display:flex;gap:12px;align-items:center;flex-wrap:wrap} h1{font-size:22px;margin:0 auto 0 0}
+  a{color:#ffc53d} .s{color:#aaa;font-size:14px}
+  #now{background:#1b2a1f;border:1px solid #2f5e3a;border-radius:12px;padding:12px;margin:12px 0;display:none}
+  .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;margin-top:12px}
+  .col{background:#1a1a1a;border-radius:12px;padding:10px;min-height:80px}
+  .col h2{font-size:14px;color:#aaa;text-transform:uppercase;letter-spacing:.1em;margin:4px 4px 10px}
+  .card{background:#242424;border-radius:10px;padding:10px;margin-bottom:10px}
+  .card b{display:block} .steps{font-size:13px;color:#aaa;margin:6px 0}
+  .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+  button{font:inherit;font-weight:700;padding:10px 14px;border-radius:9px;border:0;cursor:pointer;flex:1;min-height:44px}
+  .go{background:#ffc53d;color:#111} .back{background:#333;color:#eee} .done{background:#2f5e3a;color:#eee}
+  #msg{position:fixed;bottom:14px;left:14px;right:14px;background:#333;border-radius:10px;padding:12px;display:none}
+</style></head><body>
+<header><h1>HTC board</h1><a href="desk">+ add / estimates</a></header>
+<div id="now"></div>
+<div class="cols">
+  <div class="col"><h2>Backlog</h2><div id="backlog"></div></div>
+  <div class="col"><h2>To do · card printed</h2><div id="todo"></div></div>
+  <div class="col"><h2>In progress</h2><div id="in_progress"></div></div>
+  <div class="col"><h2>Ready to close</h2><div id="ready_to_close"></div></div>
+</div>
+<div id="msg"></div>
+<script>
+const qs = new URLSearchParams(location.search); if(qs.get("token")) localStorage.setItem("passToken", qs.get("token"));
+const H = (x={}) => ({...x, ...(localStorage.getItem("passToken") ? {"X-Pass-Token": localStorage.getItem("passToken")} : {})});
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const MOVES = {
+  backlog: [["go","Check out → To do (prints card)","todo"]],
+  todo: [["back","← Backlog","backlog"], ["back","Reprint card","print"]],
+  in_progress: [["back","Reprint card","print"]],
+  ready_to_close: [["done","Close ✓","closed"]],
+};
+function toast(t){ const m=document.getElementById("msg"); m.textContent=t; m.style.display="block"; clearTimeout(toast.t); toast.t=setTimeout(()=>m.style.display="none",3500); }
+async function move(id, to){
+  const r = to === "print"
+    ? await fetch(`api/projects/${id}/print-card`, {method:"POST", headers:H()})
+    : await fetch(`api/projects/${id}`, {method:"PATCH", headers:H({"Content-Type":"application/json"}), body: JSON.stringify({status: to, via: "board"})});
+  toast(r.ok ? (to==="todo" ? "Moved to To do — card printing." : to==="print" ? "Card printing." : "Moved.") : "Didn't work: " + (await r.text()).slice(0,120));
+  load();
+}
+async function load(){
+  const [ps, d] = await Promise.all([fetch("api/projects").then(r=>r.json()), fetch("api/desk").then(r=>r.json())]);
+  for (const k of Object.keys(MOVES)) document.getElementById(k).innerHTML = "";
+  for (const p of ps) {
+    const box = document.getElementById(p.status); if (!box) continue;
+    const open = p.tasks.filter(t => t.status !== "done");
+    const mins = open.reduce((a,t) => a + (t.estimate_min||0), 0);
+    box.insertAdjacentHTML("beforeend", `<div class="card"><b>${esc(p.title)}</b>
+      <div class="steps">${p.tasks.length ? `${p.tasks.length - open.length}/${p.tasks.length} steps · ~${mins} min left` : "steps: AI is writing them / card is the step"}
+      ${open[0] ? `<br>next: ${esc(open[0].title)}` : ""}</div>
+      <div class="btns">${MOVES[p.status].map(([c,l,to]) => `<button class="${c}" onclick="move(${p.id},'${to}')">${l}</button>`).join("")}</div></div>`);
+  }
+  for (const k of Object.keys(MOVES)) { const b=document.getElementById(k); if(!b.innerHTML) b.innerHTML = `<div class="s">—</div>`; }
+  const now = document.getElementById("now");
+  if (d.phase && d.phase !== "idle") {
+    const m = Math.floor((d.remaining_s||0)/60), s = String((d.remaining_s||0)%60).padStart(2,"0");
+    now.style.display = "block";
+    now.innerHTML = `<b>${esc(d.phase)}</b> · ${esc(d.task)} <span class="s">(${esc(d.project)} ${d.step}/${d.steps})</span> · ${m}:${s} left`;
+  } else now.style.display = "none";
+}
+load(); setInterval(load, 5000);
+</script></body></html>

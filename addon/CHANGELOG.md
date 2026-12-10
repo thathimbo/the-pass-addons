@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.2
+- **Board** (`/board`, and what HA's **HTC** sidebar item opens): Backlog / To do / In progress /
+  Ready to close, with big buttons. "Check out" moves a project to To do and prints its card.
+- Moving a project from Backlog to To do (board, API, n8n) prints its card, once.
+- Scanning the card prints the next slip **and starts its timer**. Scanning the slip ends it and
+  brings up the rating buttons; green prints the next slip and starts that timer.
+
 ## 0.4.1
 - **AI writes the steps.** A project created with only a title (desk page, API, n8n) gets 3-8 concrete
   steps with minutes from the same `estimate_agent`. AI off or failing: the card itself is the one step.

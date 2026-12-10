@@ -7,7 +7,7 @@ Statuses
            in_progress -> todo again when the card is rescanned while its slip is open
   slip:    open -> done | void ; info slips (notices) are status 'info'
 
-Timer (v0.4.1). Every step carries estimate_min (see estimate.py), printed on its slip.
+Timer (v0.4.2). Every step carries estimate_min (see estimate.py), printed on its slip.
   scan the slip          -> timer starts with the estimate        (session: running)
   top button / API       -> pause, resume, +N min, cancel          (paused | running | cancelled)
   timer runs out, or the slip is scanned again (finished early)    -> rating screen (rate)
@@ -229,7 +229,7 @@ class Pass:
         self.events.emit("task.estimated", {**self._task_payload(self.task(tid)), "source": source})
 
     def _backfill_estimates(self):
-        """Steps created before v0.4.1 (or while HA was down) get an estimate in the background."""
+        """Steps created before v0.4.2 (or while HA was down) get an estimate in the background."""
         try:
             rows = self.db.all("SELECT id FROM tasks WHERE estimate_min IS NULL AND status!='done'")
             for r in rows:
@@ -343,7 +343,10 @@ class Pass:
             self.db.run(f"UPDATE projects SET {', '.join(sets)} WHERE id=?", st, now(), *stamps.values(), pid)
             self.events.emit("project.status_changed", {"project": self.project(pid), "from": old, "to": st,
                                                         "via": via or "api"})
-            return self.project_view(pid)
+            card_due = st == "todo" and old == "backlog" and not p["card_printed_at"]
+        if card_due:  # moved to To Do: its card prints (once)
+            self.print_card(pid)
+        return self.project_view(pid)
 
     def delete_project(self, pid: int) -> dict:
         with self.lock, self.db.tx():
@@ -581,7 +584,7 @@ class Pass:
         return self._start_next(p)
 
     def _start_next(self, p: dict) -> dict:
-        """Print the card's next open step (list order). Its timer waits for the slip's scan."""
+        """Print the card's next open step (list order) and start its timer."""
         title = p["title"]
         tasks = self.tasks_of(p["id"])
         if not tasks:  # one-step project: the card itself is the step
@@ -609,10 +612,16 @@ class Pass:
         self.events.emit("task.started", {**self._task_payload(t), "slip_code": code})
         self.events.emit("slip.printed", {"slip_code": code, "kind": "task", "png": path,
                                           **self._task_payload(t)})
-        return {"ok": True, "action": "started", "project": self.project(p["id"]), "task": t,
-                "slip_code": code, "printouts": [path],
-                "message": f"On the go: “{t['title']}” ({title}), ~{t['estimate_min']} min. "
-                           f"Slip printed; scan it to start the timer."}
+        res = {"ok": True, "action": "started", "project": self.project(p["id"]), "task": t,
+               "slip_code": code, "printouts": [path],
+               "message": f"On the go: “{t['title']}” ({title}), ~{t['estimate_min']} min. "
+                          f"Timer running; scan the slip when you're done."}
+        if self._active_session() is None:  # the timer starts with the slip
+            slip = self.db.one("SELECT * FROM slips WHERE code=?", code)
+            res["session"] = self._start_session(slip, t, self.project(p["id"]))["session"]
+        else:
+            res["message"] = res["message"].replace("Timer running", "Another timer is going")
+        return res
 
     def _put_back(self, p: dict, open_slip: dict) -> dict:
         t = self.task(open_slip["task_id"])

@@ -57,9 +57,12 @@ class Helper:
         return r.json()
 
     def finish(self, slip_code, rating="yellow"):
-        """Scan the slip (timer starts), scan it again (finished early), then rate it."""
-        assert self.scan(slip_code)["action"] == "timer_started"
-        assert self.scan(slip_code)["action"] == "timer_ended_early"
+        """The card scan started the timer; scan the slip (finished early), then rate it.
+        If the timer wasn't running (another was), the first slip scan starts it."""
+        a = self.scan(slip_code)["action"]
+        if a == "timer_started":
+            a = self.scan(slip_code)["action"]
+        assert a == "timer_ended_early", a
         return self.rate(rating)
 
 

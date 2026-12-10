@@ -163,9 +163,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # ---------------------------------------------------------- pages
     @app.get("/", include_in_schema=False)
+    def home(request: Request):
+        # HA's sidebar (ingress) opens the board; the kitchen screen at :8787 gets the projector.
+        page = "board.html" if request.headers.get("x-ingress-path") else "projector.html"
+        return FileResponse(STATIC / page)
+
     @app.get("/projector", include_in_schema=False)
     def projector():
         return FileResponse(STATIC / "projector.html")
+
+    @app.get("/board", include_in_schema=False)
+    def board():
+        return FileResponse(STATIC / "board.html")
 
     @app.get("/scanner", include_in_schema=False)
     def scanner():

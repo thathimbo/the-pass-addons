@@ -1,4 +1,4 @@
-"""v0.4.0 timer loop: scan slip = start, scan again = finished early, rate on the desk screen."""
+"""timer loop: card scan = slip prints + timer starts; slip scan, scan again = finished early, rate on the desk screen."""
 from conftest import Helper
 
 
@@ -26,10 +26,10 @@ def desk(h):
     return h.c.get("/api/desk").json()
 
 
-def test_slip_carries_estimate_and_waits_for_its_scan(h):
+def test_card_scan_prints_slip_and_starts_timer(h):
     p, slip, _ = setup(h)
     d = desk(h)
-    assert d["phase"] == "ready" and d["slip_code"] == slip and d["estimate_min"] == 25
+    assert d["phase"] == "running" and d["slip_code"] == slip and d["estimate_min"] == 25
     assert d["task"] == "one" and d["step"] == 1 and d["steps"] == 2 and d["callsign"] == "COUNTER"
     assert d["remaining_s"] == 25 * 60
     t = h.get(p["id"])["tasks"][0]
@@ -38,8 +38,7 @@ def test_slip_carries_estimate_and_waits_for_its_scan(h):
 
 def test_scan_starts_timer_and_timeout_goes_to_rating(h):
     p, slip, clock = setup(h)
-    r = h.scan(slip)
-    assert r["action"] == "timer_started" and r["session"]["total_s"] == 1500
+    assert desk(h)["total_s"] == 1500
     clock.advance(600)
     d = desk(h)
     assert d["phase"] == "running" and d["remaining_s"] == 900
@@ -54,7 +53,6 @@ def test_scan_starts_timer_and_timeout_goes_to_rating(h):
 
 def test_rescan_finishes_early(h):
     _, slip, clock = setup(h)
-    h.scan(slip)
     clock.advance(300)
     r = h.scan(slip)
     assert r["action"] == "timer_ended_early" and r["session"]["elapsed_s"] == 300
@@ -67,7 +65,7 @@ def test_green_finishes_and_prints_this_cards_next_step(h):
     assert r["action"] == "done_next_printed" and r["done_task"]["title"] == "one"
     assert r["task"]["title"] == "two" and r["slip_code"] != slip and r["printouts"]
     d = r["desk"]
-    assert d["phase"] == "ready" and d["task"] == "two"     # next timer waits for its scan
+    assert d["phase"] == "running" and d["task"] == "two"   # next timer starts with its slip
     assert [t["status"] for t in h.get(p["id"])["tasks"]] == ["done", "in_progress"]
     r = h.finish(r["slip_code"], "green")                   # last step: green goes to the retro
     assert r["action"] == "done_ready_to_close" and h.get(p["id"])["status"] == "ready_to_close"
@@ -82,7 +80,6 @@ def test_yellow_finishes_and_goes_back_to_the_board(h):
 
 def test_red_extend_gives_exactly_that_many_minutes(h):
     _, slip, clock = setup(h)
-    h.scan(slip)
     clock.advance(1500)
     h.c.core.tick()
     clock.advance(240)                                      # sat on the rating screen 4 min
@@ -99,7 +96,6 @@ def test_red_extend_gives_exactly_that_many_minutes(h):
 
 def test_red_after_early_end_also_resets_to_n_minutes(h):
     _, slip, clock = setup(h)
-    h.scan(slip)
     clock.advance(120)
     h.scan(slip)
     r = h.rate("red", extend_min=5)
@@ -108,7 +104,6 @@ def test_red_after_early_end_also_resets_to_n_minutes(h):
 
 def test_red_put_back(h):
     p, slip, _ = setup(h)
-    h.scan(slip)
     h.scan(slip)
     bad = h.c.post("/api/focus/rate", json={"rating": "red"})  # red needs +N min or put_back
     assert bad.status_code == 400
@@ -121,7 +116,6 @@ def test_red_put_back(h):
 
 def test_pause_resume_toggle_extend(h):
     _, slip, clock = setup(h)
-    h.scan(slip)
     clock.advance(100)
     d = h.c.post("/api/focus", json={"action": "toggle"}).json()
     assert d["phase"] == "paused" and d["remaining_s"] == 1400
@@ -137,7 +131,6 @@ def test_pause_resume_toggle_extend(h):
 
 def test_cancel_keeps_the_slip_open(h):
     _, slip, _ = setup(h)
-    h.scan(slip)
     d = h.c.post("/api/focus", json={"action": "cancel"}).json()
     assert d["phase"] == "ready" and d["slip_code"] == slip
     assert h.scan(slip)["action"] == "timer_started"        # scanning again starts fresh
@@ -145,7 +138,6 @@ def test_cancel_keeps_the_slip_open(h):
 
 def test_card_rescan_while_running_puts_back_and_ends_timer(h):
     p, slip, _ = setup(h)
-    h.scan(slip)
     r = h.scan(p["code"])
     assert r["action"] == "put_back" and desk(h)["phase"] == "idle"
     s = h.c.get("/api/sessions").json()[0]
@@ -158,7 +150,6 @@ def test_nothing_to_rate_or_control(h):
     assert h.c.post("/api/focus/rate", json={"rating": "green"}).status_code == 409
     assert h.c.post("/api/focus", json={"action": "pause"}).status_code == 409
     _, slip, _ = setup(h)
-    h.scan(slip)
     assert h.c.post("/api/focus/rate", json={"rating": "green"}).status_code == 409  # still running
     assert h.c.post("/api/focus/rate", json={"rating": "blue"}).status_code == 400
 
@@ -169,7 +160,7 @@ def test_one_timer_at_a_time(make_client):
     b = h.project("B", ["b1"])
     sa = h.scan(a["code"])["slip_code"]
     sb = h.scan(b["code"])["slip_code"]
-    assert h.scan(sa)["action"] == "timer_started"
+    assert desk(h)["slip_code"] == sa                      # B's slip printed, A's timer kept
     assert h.scan(sb)["action"] == "timer_busy"
 
 
@@ -179,16 +170,13 @@ def test_double_read_guard(make_client):
     h.c.core.clock = clock
     p = h.project("P", ["x"])
     slip = h.scan(p["code"])["slip_code"]
-    assert h.scan(slip)["action"] == "timer_started"
-    assert h.scan(slip)["action"] == "duplicate_ignored"   # same read, 0 s later
-    assert desk(h)["phase"] == "running"
     clock.advance(30)
-    assert h.scan(slip)["action"] == "timer_ended_early"   # a real second scan
+    assert h.scan(slip)["action"] == "timer_ended_early"
+    assert h.scan(slip)["action"] == "duplicate_ignored"   # same read, 0 s later
 
 
 def test_focus_events_and_state_block(h):
     _, slip, clock = setup(h)
-    h.scan(slip)
     st = h.c.get("/api/state").json()
     assert st["focus"]["phase"] == "running" and st["now"]["estimate_min"] == 25
     clock.advance(1500)
@@ -215,8 +203,6 @@ def test_desk_rev_and_next_due(h):
 
 def test_finish_from_the_desk_screen(h):
     _, slip, clock = setup(h)
-    assert h.c.post("/api/focus", json={"action": "finish"}).status_code == 409   # not running yet
-    h.scan(slip)
     clock.advance(60)
     d = h.c.post("/api/focus", json={"action": "finish"}).json()
     assert d["phase"] == "rate" and d["end_reason"] == "early"
@@ -229,3 +215,20 @@ def test_desk_text_is_ascii(h):
     d = desk(h)
     assert d["project"] == 'Cafe - "big" job' and d["task"] == "Unicode step..."
     assert d["last_scan"].isascii() and d["callsign"] == "CAFE BIG"
+
+
+def test_moving_to_todo_prints_the_card_once(h):
+    p = h.project("Garage", ["sweep"])
+    r = h.c.patch(f"/api/projects/{p['id']}", json={"status": "todo", "via": "board"})
+    assert r.status_code == 200 and h.get(p["id"])["card_printed_at"]
+    ev = [e["event"] for e in h.c.get("/api/events?limit=500").json()]
+    assert ev.count("project.card_printed") == 1
+    h.c.patch(f"/api/projects/{p['id']}", json={"status": "backlog"})
+    h.c.patch(f"/api/projects/{p['id']}", json={"status": "todo"})
+    ev = [e["event"] for e in h.c.get("/api/events?limit=500").json()]
+    assert ev.count("project.card_printed") == 1                 # not again
+
+
+def test_ha_sidebar_opens_the_board(h):
+    assert "HTC board" in h.c.get("/", headers={"X-Ingress-Path": "/api/hassio_ingress/x"}).text
+    assert "HTC board" not in h.c.get("/").text and "HTC board" in h.c.get("/board").text
