@@ -119,7 +119,7 @@ class Database:
         if "due" not in cols:  # v0.3.0: optional due date shown on the HTC strip card
             self.conn.execute("ALTER TABLE projects ADD COLUMN due TEXT NOT NULL DEFAULT ''")
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(tasks)")}
-        if "estimate_min" not in cols:  # v0.4.3: every step carries a time estimate
+        if "estimate_min" not in cols:  # v0.4.4: every step carries a time estimate
             self.conn.execute("ALTER TABLE tasks ADD COLUMN estimate_min INTEGER")
             self.conn.execute("ALTER TABLE tasks ADD COLUMN estimate_source TEXT NOT NULL DEFAULT ''")
         self.lock = threading.RLock()
