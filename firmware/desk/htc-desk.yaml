@@ -424,7 +424,7 @@ script:
             snprintf(b, sizeof b, "%02d", t.minute); set(id(p_min), b);
             set(id(d_day), t.strftime("%A"));
             set(id(d_ampm), t.hour < 12 ? "AM" : "PM");
-            set(id(d_date), t.strftime("%B %-d, %Y"));
+            set(id(d_date), t.strftime("%B ") + std::to_string(t.day_of_month) + t.strftime(", %Y"));
             set(id(n_date), t.strftime("%A, %B %-d"));
             set(id(p_date), t.strftime("%a %b %-d"));
             snprintf(b, sizeof b, "%s  %02d sec", t.hour < 12 ? "AM" : "PM", t.second);
