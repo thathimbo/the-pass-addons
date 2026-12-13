@@ -837,6 +837,7 @@ lvgl:
                     - bar: { id: d_bar, align: TOP_MID, y: 192, width: 288, height: 4, min_value: 0, max_value: 100 }
                     - obj:
                         id: d_panel
+                        hidden: true
                         align: TOP_MID
                         y: 212
                         width: 288

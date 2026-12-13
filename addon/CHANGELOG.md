@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.7
+- Scanning the card of a finished project closes it. Nothing prints at the end; the retro is optional.
+- Old retro slips scanned on a finished project also close it.
+
 ## 0.4.6
 - CUPS printing can be set from the always-visible Label printer device field: QUEUE@HOST:PORT (e.g. _D450_2@192.168.1.27:631). The separate CUPS fields still work and take priority.
 

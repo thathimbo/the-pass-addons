@@ -520,7 +520,8 @@ class Pass:
             elif code.startswith("RETRO"):
                 pid = int(code.split(":")[1]) if ":" in code else 0
                 p = self.db.one("SELECT * FROM projects WHERE id=?", pid)
-                res = ({"ok": True, "action": "retro_link", "project": p,
+                res = (self._close_by_scan(p) if p and p["status"] == "ready_to_close" else
+                       {"ok": True, "action": "retro_link", "project": p,
                         "message": f"Retro form for “{p['title']}”.",
                         "open_url": f"retro/{pid}"} if p else
                        {"ok": False, "action": "unknown", "message": "Unknown retro link."})
@@ -549,19 +550,14 @@ class Pass:
         title = p["title"]
         if p["status"] == "closed":
             path = self._print("receipt", "notification", render.notification_slip(
-                title=f"“{title}” is closed", body="Its retro is in. Nothing changed with this scan.",
+                title=f"“{title}” is closed", body="Nothing changed with this scan.",
                 heading="CLOSED CARD"), title)
             self._info_slip("note", f"{title} is closed", project_id=p["id"])
             return {"ok": True, "action": "closed_card", "project": p, "printouts": [path],
                     "message": f"“{title}” is already closed. Nothing changed."}
 
         if p["status"] == "ready_to_close":
-            retro = self.db.one("SELECT * FROM slips WHERE project_id=? AND kind='retro' AND "
-                                "status='open' ORDER BY id DESC", p["id"])
-            path = self._print_retro(p, retro["code"] if retro else None)
-            return {"ok": True, "action": "retro_reprint", "project": p, "printouts": [path],
-                    "open_url": f"retro/{p['id']}",
-                    "message": f"“{title}” is waiting on its retro. Retro slip printed again."}
+            return self._close_by_scan(p)
 
         open_slip = self.db.one("SELECT * FROM slips WHERE project_id=? AND kind='task' AND "
                                 "status='open'", p["id"])
@@ -644,17 +640,21 @@ class Pass:
             code=code), p["title"], code)
 
     def _make_ready(self, p: dict) -> dict:
-        code = self._code("S")
-        self.db.run("INSERT INTO slips(code,kind,project_id,status,title,created_at)"
-                    " VALUES(?,?,?,?,?,?)", code, "retro", p["id"], "open", p["title"], now())
+        """Last step done. Nothing prints: scanning the card closes the project (v0.4.7)."""
         self._set_project_status(p, "ready_to_close", ready_at=now())
-        path = self._print_retro(p, code)
         self.events.emit("project.ready_to_close", {"project": self.project(p["id"]),
                                                     "retro_url": f"{self.s.base_url}/retro/{p['id']}"})
         return {"ok": True, "action": "ready_to_close", "project": self.project(p["id"]),
-                "printouts": [path], "open_url": f"retro/{p['id']}",
-                "message": f"Every slip on “{p['title']}” is done. Retro slip printed; "
-                           f"the card stays out until the retro is in."}
+                "message": f"Every step on “{p['title']}” is done. Scan the card to close it."}
+
+    def _close_by_scan(self, p: dict) -> dict:
+        """Card (or an old retro slip) scanned on a ready project: close it. The retro stays optional."""
+        self.db.run("UPDATE slips SET status='done', resolved_at=? WHERE project_id=? AND "
+                    "kind='retro' AND status='open'", now(), p["id"])
+        self._set_project_status(p, "closed", closed_at=now())
+        self.events.emit("project.closed", {"project": self.project(p["id"]), "retro": None, "via": "scan"})
+        return {"ok": True, "action": "closed", "project": self.project(p["id"]),
+                "message": f"“{p['title']}” is closed."}
 
     def _complete_slip(self, s: dict) -> dict:
         """The step on this open task slip is done (rated green or yellow)."""
@@ -708,6 +708,8 @@ class Pass:
 
         if s["kind"] == "retro":
             p = self.project(s["project_id"])
+            if s["status"] == "open" and p["status"] == "ready_to_close":
+                return self._close_by_scan(p)
             if s["status"] == "open":
                 return {"ok": True, "action": "retro_link", "project": p, "open_url": f"retro/{p['id']}",
                         "message": f"Retro for “{p['title']}” goes in the form."}

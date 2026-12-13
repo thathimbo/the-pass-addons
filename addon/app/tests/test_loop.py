@@ -23,7 +23,7 @@ def test_one_task_project_full_loop(h):
     assert p2["status"] == "in_progress" and statuses(p2) == ["in_progress"]
     r = h.finish(r["slip_code"])
     assert r["action"] == "done_ready_to_close"
-    assert "retro" in Path(r["printouts"][0]).name
+    assert not r.get("printouts")                  # nothing prints at the end
     p2 = h.get(p["id"])
     assert p2["status"] == "ready_to_close"        # card is NOT closed by the last slip
     assert statuses(p2) == ["done"]
@@ -108,7 +108,6 @@ def test_retro_required_and_blocked_while_open(h):
     s = h.scan(p["code"])
     assert h.c.post(f"/api/projects/{p['id']}/retro", json={}).status_code == 409
     h.finish(s["slip_code"])
-    assert h.scan(p["code"])["action"] == "retro_reprint"
     form = h.c.get(f"/retro/{p['id']}")
     assert form.status_code == 200 and "went_well" in form.text
     r = h.c.post(f"/retro/{p['id']}", content="went_well=ok&was_hard=&next_time=",
@@ -176,3 +175,12 @@ def test_token_protects_api_writes_but_not_scan(make_client):
     r = c.post("/api/projects", json={"title": "x"}, headers={"Authorization": "Bearer TESTTOKEN"})
     assert r.status_code == 201
     assert c.post("/scan", json={"code": r.json()["code"]}).status_code == 200
+
+
+def test_card_scan_closes_ready_project(h):
+    p = h.project("P", ["x"])
+    h.finish(h.scan(p["code"])["slip_code"])
+    assert h.get(p["id"])["status"] == "ready_to_close"
+    assert h.scan(p["code"])["action"] == "closed"
+    assert h.get(p["id"])["status"] == "closed"
+    assert h.scan(p["code"])["action"] == "closed_card"
