@@ -425,8 +425,8 @@ script:
             set(id(d_day), t.strftime("%A"));
             set(id(d_ampm), t.hour < 12 ? "AM" : "PM");
             set(id(d_date), t.strftime("%B ") + std::to_string(t.day_of_month) + t.strftime(", %Y"));
-            set(id(n_date), t.strftime("%A, %B %-d"));
-            set(id(p_date), t.strftime("%a %b %-d"));
+            set(id(n_date), t.strftime("%A, %B ") + std::to_string(t.day_of_month));
+            set(id(p_date), t.strftime("%a %b ") + std::to_string(t.day_of_month));
             snprintf(b, sizeof b, "%s  %02d sec", t.hour < 12 ? "AM" : "PM", t.second);
             set(id(p_sec), b);
             lv_bar_set_value(id(d_bar), (t.hour * 60 + t.minute) * 100 / 1440, LV_ANIM_OFF);
