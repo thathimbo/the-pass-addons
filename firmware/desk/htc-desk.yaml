@@ -416,18 +416,17 @@ script:
           // ambient faces
           auto t = id(ha_time).now();
           if (t.is_valid()) {
-            int h12 = t.hour % 12 == 0 ? 12 : t.hour % 12;
-            snprintf(b, sizeof b, "%d:%02d", h12, t.minute);
+            snprintf(b, sizeof b, "%02d:%02d", t.hour, t.minute);   // 24-hour
             set(id(d_time), b);
             set(id(n_time), b);
-            snprintf(b, sizeof b, "%02d", h12); set(id(p_hour), b);
+            snprintf(b, sizeof b, "%02d", t.hour); set(id(p_hour), b);
             snprintf(b, sizeof b, "%02d", t.minute); set(id(p_min), b);
             set(id(d_day), t.strftime("%A"));
-            set(id(d_ampm), t.hour < 12 ? "AM" : "PM");
+            set(id(d_ampm), "");
             set(id(d_date), t.strftime("%B ") + std::to_string(t.day_of_month) + t.strftime(", %Y"));
             set(id(n_date), t.strftime("%A, %B ") + std::to_string(t.day_of_month));
             set(id(p_date), t.strftime("%a %b ") + std::to_string(t.day_of_month));
-            snprintf(b, sizeof b, "%s  %02d sec", t.hour < 12 ? "AM" : "PM", t.second);
+            snprintf(b, sizeof b, "%02d sec", t.second);
             set(id(p_sec), b);
             lv_bar_set_value(id(d_bar), (t.hour * 60 + t.minute) * 100 / 1440, LV_ANIM_OFF);
           }
