@@ -94,6 +94,7 @@ globals:
   - { id: htc_last_try, type: uint32_t, initial_value: '0' }
   - { id: htc_online, type: bool, initial_value: 'false' }
   - { id: red_row, type: bool, initial_value: 'false' }
+  - { id: page_ms, type: uint32_t, initial_value: '0' }   # when the page last changed (tap guard)
   - { id: manual_hold, type: bool, initial_value: 'false' }
   - { id: pulse, type: bool, initial_value: 'false' }
   # manual timer (Stoplight)
@@ -325,7 +326,7 @@ script:
           else if (id(htc_online) && ph == "rate") want = id(red_row) ? RED : RATE;
           else if (id(manual_hold) || id(running) || id(done) || !id(htc_online)) want = (cur == KB) ? KB : MANUAL;
           else want = AMBIENT;
-          if (cur != want) id(lvgl_comp).show_page(want, LV_SCREEN_LOAD_ANIM_NONE, 0);
+          if (cur != want) { id(lvgl_comp).show_page(want, LV_SCREEN_LOAD_ANIM_NONE, 0); id(page_ms) = millis(); }
           if (id(htc_online)) lv_obj_add_flag(id(offline_badge), LV_OBJ_FLAG_HIDDEN);
           else lv_obj_remove_flag(id(offline_badge), LV_OBJ_FLAG_HIDDEN);
 
@@ -522,6 +523,8 @@ touchscreen:
     spi_id: tft_spi
     cs_pin: GPIO33
     interrupt_pin: GPIO36
+    on_touch:
+      - lambda: 'ESP_LOGI("touch", "x=%d y=%d raw=%d,%d", touch.x, touch.y, touch.x_raw, touch.y_raw);'
     # [PLACEHOLDER] copy the calibration/mirror values that worked on the Stoplight
     transform:
       mirror_x: false
@@ -660,7 +663,13 @@ lvgl:
             height: 110
             bg_color: 0x1E8E3E
             on_click:
-              - script.execute: { id: htc_post, path: "/api/focus/rate", payload: '{"rating":"green"}' }
+              - logger.log: "tap {rating:green}"
+              - if:
+                  condition:
+                    lambda: 'return millis() - id(page_ms) > 500;'
+                  then:
+                  - script.execute: { id: htc_post, path: "/api/focus/rate", payload: '{"rating":"green"}' }
+    
             widgets:
               - label: { id: r_green_lbl, align: CENTER, text: "Done - next step", text_font: montserrat_24 }
         - button:
@@ -670,7 +679,13 @@ lvgl:
             height: 110
             bg_color: 0xC9A227
             on_click:
-              - script.execute: { id: htc_post, path: "/api/focus/rate", payload: '{"rating":"yellow"}' }
+              - logger.log: "tap {rating:yellow}"
+              - if:
+                  condition:
+                    lambda: 'return millis() - id(page_ms) > 500;'
+                  then:
+                  - script.execute: { id: htc_post, path: "/api/focus/rate", payload: '{"rating":"yellow"}' }
+    
             widgets:
               - label: { align: CENTER, text: "Done - back to board", text_font: montserrat_24 }
         - button:
@@ -680,8 +695,14 @@ lvgl:
             height: 110
             bg_color: 0xB3261E
             on_click:
-              - lambda: 'id(red_row) = true;'
-              - script.execute: route
+              - logger.log: "tap red-row open"
+              - if:
+                  condition:
+                    lambda: 'return millis() - id(page_ms) > 500;'
+                  then:
+                  - lambda: 'id(red_row) = true;'
+                  - script.execute: route
+    
             widgets:
               - label: { align: CENTER, text: "Not done yet", text_font: montserrat_24 }
 
@@ -698,7 +719,13 @@ lvgl:
             height: 120
             bg_color: 0x7A1C16
             on_click:
-              - script.execute: { id: htc_post, path: "/api/focus/rate", payload: '{"rating":"red","extend_min":5}' }
+              - logger.log: "tap {rating:red,extend_min:5}"
+              - if:
+                  condition:
+                    lambda: 'return millis() - id(page_ms) > 500;'
+                  then:
+                  - script.execute: { id: htc_post, path: "/api/focus/rate", payload: '{"rating":"red","extend_min":5}' }
+    
             widgets: [label: { align: CENTER, text: "+5", text_font: montserrat_28 }]
         - button:
             x: 112
@@ -707,7 +734,13 @@ lvgl:
             height: 120
             bg_color: 0x7A1C16
             on_click:
-              - script.execute: { id: htc_post, path: "/api/focus/rate", payload: '{"rating":"red","extend_min":10}' }
+              - logger.log: "tap {rating:red,extend_min:10}"
+              - if:
+                  condition:
+                    lambda: 'return millis() - id(page_ms) > 500;'
+                  then:
+                  - script.execute: { id: htc_post, path: "/api/focus/rate", payload: '{"rating":"red","extend_min":10}' }
+    
             widgets: [label: { align: CENTER, text: "+10", text_font: montserrat_28 }]
         - button:
             x: 216
@@ -716,7 +749,13 @@ lvgl:
             height: 120
             bg_color: 0x7A1C16
             on_click:
-              - script.execute: { id: htc_post, path: "/api/focus/rate", payload: '{"rating":"red","extend_min":15}' }
+              - logger.log: "tap {rating:red,extend_min:15}"
+              - if:
+                  condition:
+                    lambda: 'return millis() - id(page_ms) > 500;'
+                  then:
+                  - script.execute: { id: htc_post, path: "/api/focus/rate", payload: '{"rating":"red","extend_min":15}' }
+    
             widgets: [label: { align: CENTER, text: "+15", text_font: montserrat_28 }]
         - button:
             x: 8
@@ -725,7 +764,13 @@ lvgl:
             height: 110
             bg_color: 0x444444
             on_click:
-              - script.execute: { id: htc_post, path: "/api/focus/rate", payload: '{"rating":"red","put_back":true}' }
+              - logger.log: "tap {rating:red,put_back:true}"
+              - if:
+                  condition:
+                    lambda: 'return millis() - id(page_ms) > 500;'
+                  then:
+                  - script.execute: { id: htc_post, path: "/api/focus/rate", payload: '{"rating":"red","put_back":true}' }
+    
             widgets: [label: { align: CENTER, text: "Put it back", text_font: montserrat_24 }]
         - button:
             x: 8
@@ -734,8 +779,14 @@ lvgl:
             height: 90
             bg_color: 0x222222
             on_click:
-              - lambda: 'id(red_row) = false;'
-              - script.execute: route
+              - logger.log: "tap back"
+              - if:
+                  condition:
+                    lambda: 'return millis() - id(page_ms) > 500;'
+                  then:
+                  - lambda: 'id(red_row) = false;'
+                  - script.execute: route
+    
             widgets: [label: { align: CENTER, text: "Back", text_font: montserrat_24 }]
 
     # 3 ----- ambient (Clocky faces); tap = next face
