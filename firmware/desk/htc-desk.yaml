@@ -525,15 +525,15 @@ touchscreen:
     interrupt_pin: GPIO36
     on_touch:
       - lambda: 'ESP_LOGI("touch", "x=%d y=%d raw=%d,%d", touch.x, touch.y, touch.x_raw, touch.y_raw);'
-    # [PLACEHOLDER] copy the calibration/mirror values that worked on the Stoplight
+    # Measured 2026-12-13 from corner taps: raw x 555-3550, raw y 317-3829, Y axis inverted.
     transform:
       mirror_x: false
-      mirror_y: false
+      mirror_y: true
     calibration:
-      x_min: 280
-      x_max: 3860
-      y_min: 340
-      y_max: 3860
+      x_min: 520
+      x_max: 3600
+      y_min: 300
+      y_max: 3850
 
 font:
   - file: "gfonts://Roboto Mono"
